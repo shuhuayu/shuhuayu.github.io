@@ -163,6 +163,14 @@
       current.budget > M.capacity
         ? `Exceeds reported HBM by ${bytes(current.budget - M.capacity)} before additional unmodeled effects.`
         : `${bytes(M.capacity - current.budget)} below reported HBM in this planning scenario; not a fit guarantee.`;
+    if (current.hostActivation > 0)
+      $("budget-verdict").textContent += ` Host: ${c.gpusPerHost} GPUs x ${bytes(current.hostActivation)} offloaded + ${bytes(
+        c.hostBaseline * M.GiB
+      )} baseline = ${bytes(current.hostPerHost)} per host, ${
+        current.hostPerHost > current.hostCapacity
+          ? `over the ${bytes(current.hostCapacity)} host budget by ${bytes(current.hostPerHost - current.hostCapacity)}.`
+          : `within the ${bytes(current.hostCapacity)} host budget.`
+      }`;
     $("budget-title").textContent = {
       forward: "Forward after zero_grad: planning scenario",
       backward: "Backward-accumulation planning scenario",

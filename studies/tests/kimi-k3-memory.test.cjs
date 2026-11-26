@@ -285,7 +285,7 @@ test("the public page loads the model before the UI and identifies estimates and
   const html = readFileSync(join(__dirname, "../kimi-k3-memory.html"), "utf8");
   const scripts = [...html.matchAll(/<script src="\.\/([^\"]+)"/g)].map((match) => match[1].split("?")[0]);
   assert.deepEqual(scripts, ["kimi-k3-accounting.js", "kimi-k3-memory-model.js", "kimi-k3-memory.js"]);
-  assert.ok(html.includes("kimi-k3-memory.js?v=memory-3"));
+  assert.ok(html.includes("kimi-k3-memory.js?v=memory-4"));
   for (const key of Object.keys(M.defaults)) assert.ok(html.includes(`id="mem-${key}"`), `missing control: ${key}`);
   for (const id of ["tensors", "activation-ledger", "parameter-ledger", "workspaces", "schedule-diagram"]) assert.ok(html.includes(`id="${id}"`));
   assert.ok(html.includes("not elapsed time"));
@@ -336,4 +336,20 @@ test("CP backends: all-gather K/V materializes full-context K/V; every backend a
   const part = (input) => M.calculate({ ...input, seq: 65536, cp: 8, ep: 64, mbs: 32 }).parts.find((p) => p.key === "cp").value;
   assert.ok(part({ cpMla: "allgather-kv" }) > part({}));
   assert.throws(() => M.normalize({ seq: 1048576, cp: 64, ep: 8 }), /CP must divide 96/);
+});
+
+test("host memory is budgeted per host: every GPU on a host offloads the same peak", () => {
+  const config = { ac: "custom", stage: 0 };
+  const marks = {};
+  for (const index of [0, 1, 3]) for (const row of M.tensorCatalog(A.layers[index], M.normalize(config)).tensors) marks[row.id] = row.save;
+  for (const id of ["kda_cat", "output_gate", "gated_o"]) marks[id] = "offload";
+  const result = M.calculate(config, marks);
+  assert.ok(result.hostActivation > 0);
+  close(result.hostPerHost, 4 * result.hostActivation + 128 * M.GiB);
+  close(result.hostCapacity, 768 * M.GiB);
+  const eight = M.calculate({ ...config, gpusPerHost: 8, hostBaseline: 0 }, marks);
+  close(eight.hostPerHost, 8 * result.hostActivation);
+  // No offload: only the baseline remains.
+  close(M.calculate({}).hostPerHost, 128 * M.GiB);
+  assert.throws(() => M.calculate({ gpusPerHost: 3 }));
 });

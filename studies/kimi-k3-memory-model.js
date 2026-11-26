@@ -29,6 +29,11 @@
     interval: A.attnResBlockSize,
     imbalance: 1,
     // Context-parallel backends; they change memory only when CP > 1.
+    // Host memory for activation offload. One host's GPUs sit in the same PP
+    // stage (PP is the outermost mesh axis), so they offload the same amount.
+    gpusPerHost: 4,
+    hostMemory: 768,
+    hostBaseline: 128,
     cpMla: "ulysses",
     cpKda: "state",
   });
@@ -65,6 +70,10 @@
       throw new RangeError("Interleaved microbatches must be divisible by max(1, floor(microbatches / PP))");
     if (!Number.isFinite(c.reserve) || c.reserve < 0 || !Number.isFinite(c.imbalance) || c.imbalance < 1)
       throw new RangeError("Workspace allowance must be nonnegative; received-token multiplier must be at least one");
+    if (!Number.isSafeInteger(c.gpusPerHost) || c.gpusPerHost < 1 || (c.world / c.pp) % c.gpusPerHost)
+      throw new RangeError("GPUs per host must be a positive integer dividing the ranks of one PP stage");
+    if (!Number.isFinite(c.hostMemory) || c.hostMemory <= 0 || !Number.isFinite(c.hostBaseline) || c.hostBaseline < 0)
+      throw new RangeError("Host memory must be positive and the host baseline nonnegative");
     return c;
   }
 
@@ -570,6 +579,10 @@
       stateTotal: master + momentum + adamState + reducedGrad,
       hostActivation,
       offloadStaging,
+      // Every GPU on a host offloads the same peak, plus a per-host baseline for
+      // the training processes, dataloader workers and pinned buffers.
+      hostPerHost: c.gpusPerHost * hostActivation + c.hostBaseline * GiB,
+      hostCapacity: c.hostMemory * GiB,
       budget: sum(parts, (part) => part.value),
       parts,
       tokens: (c.rows * c.seq) / c.cp,
