@@ -668,10 +668,15 @@ code {
 :root {
   --working: #df9c49;
   --residual: #4f9fa6;
+  --offload: #6b8f3a;
 }
 html.dark {
   --working: #e9b874;
   --residual: #7bc2c8;
+  --offload: #a8cc78;
+}
+.offload-text {
+  color: var(--offload);
 }
 .budget-part {
   height: 100%;
@@ -986,10 +991,8 @@ html.dark {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-#activation-ledger input {
+#activation-ledger select {
   accent-color: var(--activation);
-  width: 17px;
-  height: 17px;
   cursor: pointer;
 }
 .alias-row {

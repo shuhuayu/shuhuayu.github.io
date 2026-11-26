@@ -11,6 +11,7 @@
     gradient: "gradient",
     compute: "compute",
     activation: "activation",
+    offload: "offload",
     working: "working",
     residual: "residual",
     reserve: "reserve",
@@ -137,7 +138,9 @@
             .map((row) => row.id)
         )
       );
-      view.marks = Object.fromEntries(Object.entries(v.marks || {}).filter(([id, enabled]) => allowed.has(id) && typeof enabled === "boolean"));
+      view.marks = Object.fromEntries(
+        Object.entries(v.marks || {}).filter(([id, enabled]) => allowed.has(id) && (typeof enabled === "boolean" || enabled === "offload"))
+      );
       return true;
     } catch {
       Object.assign(view, { layer: 36, node: "qkv", lens: "activation", marks: {}, deck: 0, step: null, batch: 14 });
@@ -565,9 +568,11 @@
                   .join(", ")}]</code><span>${row.dtype} / ${bytes(row.bytes)} ${
                   row.alias
                     ? `<b class="alias-text">view of ${esc(row.alias)}</b>`
-                    : M.isSaved(row, c, view.marks)
-                      ? '<b class="saved-text">selected saved</b>'
-                      : '<b class="recompute-text">transient / recomputed</b>'
+                    : M.isOffloaded(row, c, view.marks)
+                      ? '<b class="offload-text">offloaded to host</b>'
+                      : M.isSaved(row, c, view.marks)
+                        ? '<b class="saved-text">selected saved</b>'
+                        : '<b class="recompute-text">transient / recomputed</b>'
                 }</span>${row.note ? `<small>${esc(row.note)}</small>` : ""}</li>`
             )
             .join("")}</ul>`
@@ -598,9 +603,20 @@
           `<tr data-group="${row.group}" class="${row.alias ? "alias-row" : ""}"><td>${
             row.alias
               ? '<span title="Count its backing storage instead">view</span>'
-              : `<input type="checkbox" data-save-id="${row.id}" aria-label="Count ${esc(row.label)} as saved" ${
-                  M.isSaved(row, c, view.marks) ? "checked" : ""
-                } />`
+              : `<select data-save-id="${row.id}" aria-label="Backward policy for ${esc(row.label)}">${[
+                  ["recompute", "Recompute"],
+                  ["save", "Save"],
+                  ["offload", "Offload"],
+                ]
+                  .map(
+                    ([value, label]) =>
+                      `<option value="${value}"${
+                        value === (M.isOffloaded(row, c, view.marks) ? "offload" : M.isSaved(row, c, view.marks) ? "save" : "recompute")
+                          ? " selected"
+                          : ""
+                      }>${label}</option>`
+                  )
+                  .join("")}</select>`
           }</td><td><strong>${esc(row.label)}</strong><small>${esc(row.id)}</small></td><td><code>${esc(row.logical)}</code><small>[${row.shape
             .map((size) => size.toLocaleString())
             .join(", ")}]</small></td><td>${row.dtype}</td><td>${bytes(row.bytes)}</td><td>${
@@ -636,7 +652,7 @@
         [0, 1, 3].flatMap((index) =>
           M.tensorCatalog(A.layers[index], current.config)
             .tensors.filter((row) => !row.alias)
-            .map((row) => [row.id, M.isSaved(row, current.config, view.marks)])
+            .map((row) => [row.id, M.isOffloaded(row, current.config, view.marks) ? "offload" : M.isSaved(row, current.config, view.marks)])
         )
       );
       controls.ac.value = "custom";
@@ -897,7 +913,7 @@
     const id = event.target.dataset.saveId;
     if (!id) return;
     beginCustom();
-    view.marks[id] = event.target.checked;
+    view.marks[id] = event.target.value === "offload" ? "offload" : event.target.value === "save";
     view.step = null;
     render();
     $("activation-ledger").querySelector(`[data-save-id="${id}"]`)?.focus({ preventScroll: true });

@@ -21,6 +21,13 @@ test("VPP1 preserves the complete pre-VPP calculation across frozen representati
       delete result.chunks;
       delete result.ppEdges;
       for (const stage of [...result.stages, result.computeStage, result.nvlStage, result.networkStage]) delete stage.chunks;
+      // Remove only the added selective/offload metadata; with ac full or none it is inert.
+      for (const key of [...R.regionKeys, "host"]) delete result.config[key];
+      delete result.hardware.referenceRates.host;
+      delete result.hostStage;
+      delete result.hostSeconds;
+      for (const stage of [...result.stages, result.computeStage, result.nvlStage, result.networkStage])
+        for (const key of ["offloadBytesPerMicrobatch", "hostBytes", "hostSeconds"]) delete stage[key];
       assert.equal(createHash("sha256").update(JSON.stringify(result)).digest("hex"), sha256, JSON.stringify(config));
     }
   }
@@ -365,7 +372,7 @@ test("practical SOL defaults reproduce Edward's current Blackwell K3 rate inputs
 
 test("GB200 and GB300 profiles distinguish the uncalibrated proxy from the practical GB300 targets", () => {
   assert.deepEqual(Object.keys(R.hardwareProfiles), ["gb200", "gb300"]);
-  assert.deepEqual(R.rateKeys, ["gemm", "fp8Gemm", "hbm", "nvl", "network"]);
+  assert.deepEqual(R.rateKeys, ["gemm", "fp8Gemm", "hbm", "nvl", "network", "host"]);
   const gb200 = R.calculate();
   const gb300 = R.calculate({ hardware: "gb300" });
   assert.deepEqual(R.calculate({ hardware: undefined }), gb200);
@@ -398,7 +405,7 @@ test("identical reference rates give identical modeled times, without a hidden G
 test("explicit hardware-rate overrides are used and identified without changing FLOP or token counts", () => {
   const base = R.calculate({ hardware: "gb200" });
   // Sensitivity-test inputs, not claimed GB200 measurements.
-  const input = { hardware: "gb200", gemm: 1234.5, fp8Gemm: 2469, hbm: 6.2, nvl: 825, network: 50 };
+  const input = { hardware: "gb200", gemm: 1234.5, fp8Gemm: 2469, hbm: 6.2, nvl: 825, network: 50, host: 120 };
   const custom = R.calculate(input);
   assert.equal(custom.globalTokens, base.globalTokens);
   assert.equal(custom.issuedFlops, base.issuedFlops);
@@ -592,4 +599,46 @@ test("all three studies expose reciprocal series links without a homepage entry"
     assert.equal((nav.match(/aria-current="page"/g) || []).length, 1);
     assert.match(source, /name="robots" content="noindex, follow"/);
   }
+});
+
+test("selective checkpointing reduces to full and no-recompute at its extremes", () => {
+  const base = { hardware: "gb300", precision: "mxfp8-experts" };
+  const allRegions = (mode) => Object.fromEntries(R.regionKeys.map((region) => [region, mode]));
+  const full = R.calculate(base);
+  const none = R.calculate({ ...base, ac: "none" });
+  const recompute = R.calculate({ ...base, ac: "selective", ...allRegions("recompute") });
+  const save = R.calculate({ ...base, ac: "selective", ...allRegions("save") });
+  for (const key of ["computeSeconds", "nvlSeconds", "networkSeconds", "issuedFlops", "epExchanges", "sketchSeconds"]) {
+    close(recompute[key], full[key]);
+    close(save[key], none[key]);
+  }
+  assert.equal(recompute.hostSeconds, 0);
+  assert.equal(save.hostSeconds, 0);
+  // Region choices are inert outside selective mode.
+  assert.equal(R.calculate({ ...base, ...allRegions("offload") }).sketchSeconds, full.sketchSeconds);
+});
+
+test("each region removes only its own replay and offloaded bytes cross the host link once each way", () => {
+  const base = { hardware: "gb300", precision: "mxfp8-experts", ac: "selective" };
+  const full = R.calculate(base);
+  const routed = R.calculate({ ...base, routed: "save" });
+  assert.equal(full.epExchanges, 6);
+  assert.equal(routed.epExchanges, 4);
+  const proj = R.calculate({ ...base, attnProj: "offload" });
+  const projSaved = R.calculate({ ...base, attnProj: "save" });
+  close(proj.computeSeconds, projSaved.computeSeconds);
+  assert.ok(proj.computeSeconds < full.computeSeconds);
+  for (const stage of proj.stages) {
+    const perMicrobatch = sum(stage.owned.layers, (layer) => R.offloadBytesForLayer(layer, proj.config));
+    close(stage.offloadBytesPerMicrobatch, perMicrobatch);
+    close(stage.hostSeconds, (proj.config.mbs * perMicrobatch) / (proj.config.host * 1e9));
+  }
+  assert.equal(projSaved.hostSeconds, 0);
+  const slow = R.calculate({ ...base, attnProj: "offload", attnCore: "offload", host: 10 });
+  assert.equal(slow.resourceSeconds, slow.hostSeconds);
+  // The regions name disjoint catalog tensors, and every id exists in the memory study.
+  const ids = R.regionKeys.flatMap((region) => R.regionTensors[region]);
+  assert.equal(new Set(ids).size, ids.length);
+  const catalog = new Set([0, 1, 3].flatMap((index) => M.tensorCatalog(A.layers[index], M.normalize({})).tensors.map((row) => row.id)));
+  for (const id of ids) assert.ok(catalog.has(id), id);
 });

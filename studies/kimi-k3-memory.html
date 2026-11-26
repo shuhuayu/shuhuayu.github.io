@@ -9,11 +9,11 @@
       content="An interactive memory study of full Kimi K3 on 512 GB200 GPUs: FP32 master weights and Muon momentum, BF16 compute, FSDP, expert parallelism, pipeline microbatches, and activation checkpointing."
     />
     <title>Memory: Kimi K3 on 512 GB200s</title>
-    <link rel="stylesheet" href="./kimi-k3-memory.css?v=memory-2" />
+    <link rel="stylesheet" href="./kimi-k3-memory.css?v=memory-3" />
     <link rel="stylesheet" href="./kimi-k3-series.css" />
     <script src="./kimi-k3-accounting.js?v=memory-2" defer></script>
-    <script src="./kimi-k3-memory-model.js?v=memory-2" defer></script>
-    <script src="./kimi-k3-memory.js?v=memory-2" defer></script>
+    <script src="./kimi-k3-memory-model.js?v=memory-3" defer></script>
+    <script src="./kimi-k3-memory.js?v=memory-3" defer></script>
   </head>
   <body>
     <main class="page">
@@ -420,7 +420,7 @@ Ideal 512-way average = 60.70 GiB / GPU</pre
             <table id="activation-ledger">
               <thead>
                 <tr>
-                  <th>Save?</th>
+                  <th>Backward</th>
                   <th>Tensor / operation</th>
                   <th>Logical shape &rarr; local dimensions</th>
                   <th>Dtype</th>

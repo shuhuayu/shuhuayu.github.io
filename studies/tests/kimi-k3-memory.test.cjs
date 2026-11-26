@@ -285,10 +285,35 @@ test("the public page loads the model before the UI and identifies estimates and
   const html = readFileSync(join(__dirname, "../kimi-k3-memory.html"), "utf8");
   const scripts = [...html.matchAll(/<script src="\.\/([^\"]+)"/g)].map((match) => match[1].split("?")[0]);
   assert.deepEqual(scripts, ["kimi-k3-accounting.js", "kimi-k3-memory-model.js", "kimi-k3-memory.js"]);
-  assert.ok(html.includes("kimi-k3-memory.js?v=memory-2"));
+  assert.ok(html.includes("kimi-k3-memory.js?v=memory-3"));
   for (const key of Object.keys(M.defaults)) assert.ok(html.includes(`id="mem-${key}"`), `missing control: ${key}`);
   for (const id of ["tensors", "activation-ledger", "parameter-ledger", "workspaces", "schedule-diagram"]) assert.ok(html.includes(`id="${id}"`));
   assert.ok(html.includes("not elapsed time"));
   assert.ok(html.toLowerCase().includes("not a fit guarantee"));
   assert.ok(!/manifold:\/\/|internalfb\.com|TIER:|\/home\/shuhuay|mast\./.test(html));
+});
+
+test("offloaded activations leave the HBM schedule but keep a two-layer staging allowance", () => {
+  const config = { ac: "custom" };
+  const marks = {};
+  for (const index of [0, 1, 3]) for (const row of M.tensorCatalog(A.layers[index], M.normalize(config)).tensors) marks[row.id] = row.save;
+  const saved = M.calculate(config, marks);
+  const offloadIds = ["kda_cat", "output_gate", "gated_o", "kda_o"];
+  for (const id of offloadIds) marks[id] = "offload";
+  const offloaded = M.calculate(config, marks);
+  const row = M.tensorCatalog(A.layers[1], M.normalize(config)).tensors.find((item) => item.id === "kda_o");
+  assert.equal(M.isSaved(row, M.normalize(config), marks), true);
+  assert.equal(M.isOffloaded(row, M.normalize(config), marks), true);
+  const layer = A.layers[offloaded.layers[0].index];
+  close(
+    M.savedForLayer(layer, M.normalize(config), marks) + M.offloadedForLayer(layer, M.normalize(config), marks),
+    M.savedForLayer(layer, M.normalize(config), Object.fromEntries(Object.entries(marks).map(([id, mark]) => [id, mark === "offload" ? true : mark])))
+  );
+  close(offloaded.offloadStaging, 2 * Math.max(...offloaded.layers.map((item) => M.offloadedForLayer(item, M.normalize(config), marks))));
+  close(offloaded.hostActivation, offloaded.stage.hostTimeline.peak);
+  const activation = (result) => result.parts.find((part) => part.key === "activation").value;
+  assert.ok(activation(offloaded) < activation(saved));
+  // Full and no-checkpoint modes never offload.
+  assert.equal(M.calculate({}).offloadStaging, 0);
+  assert.equal(M.calculate({ ac: "none" }, { kda_o: "offload" }).hostActivation, 0);
 });

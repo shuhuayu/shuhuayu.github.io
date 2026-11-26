@@ -13,8 +13,9 @@
     <link rel="stylesheet" href="./kimi-k3-series.css" />
     <link rel="stylesheet" href="./kimi-k3-roofline.css?v=roofline-7" />
     <script src="./kimi-k3-accounting.js?v=memory-2" defer></script>
-    <script src="./kimi-k3-roofline-model.js?v=roofline-7" defer></script>
-    <script src="./kimi-k3-roofline.js?v=roofline-7" defer></script>
+    <script src="./kimi-k3-memory-model.js?v=memory-3" defer></script>
+    <script src="./kimi-k3-roofline-model.js?v=roofline-8" defer></script>
+    <script src="./kimi-k3-roofline.js?v=roofline-8" defer></script>
   </head>
   <body>
     <main class="page">
@@ -233,6 +234,7 @@ Separate distributed model:
           <button type="button" data-preset="split">8 ranks / NVLink domain</button><button type="button" data-preset="long">64K with CP16</button>
           <button type="button" data-preset="retain">Retain compute views</button>
           <button type="button" data-preset="vpp2">VPP2 / estimated interleaving</button>
+          <button type="button" data-preset="offload">Offload attention activations</button>
         </div>
         <form id="roof-controls" class="card controls" onsubmit="return false">
           <label
@@ -323,6 +325,35 @@ Separate distributed model:
             >Layer checkpointing<select id="roof-ac">
               <option value="full" selected>Full recompute</option>
               <option value="none">No layer recompute</option>
+              <option value="selective">Selective regions</option>
+            </select></label
+          >
+          <label
+            >Attention projections<select id="roof-attnProj" aria-describedby="roof-selective-note">
+              <option value="recompute" selected>Recompute</option>
+              <option value="save">Save in HBM</option>
+              <option value="offload">Offload to host</option>
+            </select></label
+          >
+          <label
+            >Attention core<select id="roof-attnCore" aria-describedby="roof-selective-note">
+              <option value="recompute" selected>Recompute</option>
+              <option value="save">Save in HBM</option>
+              <option value="offload">Offload to host</option>
+            </select></label
+          >
+          <label
+            >Router, latent and shared experts<select id="roof-ffn" aria-describedby="roof-selective-note">
+              <option value="recompute" selected>Recompute</option>
+              <option value="save">Save in HBM</option>
+              <option value="offload">Offload to host</option>
+            </select></label
+          >
+          <label
+            >Routed experts<select id="roof-routed" aria-describedby="roof-selective-note">
+              <option value="recompute" selected>Recompute</option>
+              <option value="save">Save in HBM</option>
+              <option value="offload">Offload to host</option>
             </select></label
           >
           <label
@@ -378,6 +409,16 @@ Separate distributed model:
           <label>HBM ceiling, TB/s<input id="roof-hbm" type="number" min="0.5" max="8" step="any" value="8" /></label>
           <label>NVLink, one-way GB/s<input id="roof-nvl" type="number" min="25" max="900" step="any" value="900" /></label>
           <label>Network, one-way GB/s<input id="roof-network" type="number" min="5" max="200" step="any" value="100" /></label>
+          <label
+            >Host link, one-way GB/s<input
+              id="roof-host"
+              aria-describedby="roof-selective-note"
+              type="number"
+              min="5"
+              max="900"
+              step="any"
+              value="85"
+          /></label>
         </form>
         <p id="roof-hardware-note" class="note" role="status">
           GB200: the compute preset uses Edward's GB300 targets as an uncalibrated proxy. Replace them with practical GB200 rates before comparing the
@@ -387,6 +428,11 @@ Separate distributed model:
           VPP &gt; 1 is an estimate, not a schedule simulation. Layers are split into PP &times; VPP chunks, assigned round-robin to physical ranks.
           The nominal bubble assumes balanced virtual chunks. Every inter-rank chunk edge carries full hidden/residual packets forward and matching
           gradients backward; cache reuse and communication startup are omitted. VPP does not divide resident parameters or establish memory fit.
+        </p>
+        <p id="roof-selective-note" class="note">
+          Selective regions: each region is recomputed in backward, kept in HBM, or offloaded to host memory until backward. Saving or offloading a
+          region removes its replay; offloaded bytes cross the host link once in each direction per microbatch, and that transfer joins the resource
+          envelope. Both GPUs on a Grace share its memory bandwidth, so set the host-link rate for concurrent use.
         </p>
         <section id="roof-fsdp-options" class="fsdp-options note" aria-labelledby="roof-fsdp-title">
           <h3 id="roof-fsdp-title">Choosing an FSDP lifecycle</h3>

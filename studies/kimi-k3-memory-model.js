@@ -5,6 +5,7 @@
   const sum = (items, get) => items.reduce((total, item, index) => total + get(item, index), 0);
   const elements = (shape) => shape.reduce((total, size) => total * size, 1);
   const dtypeBytes = { BF16: 2, FP32: 4, INT64: 8, BOOL: 1 };
+  const bytesText = (value) => `${(value / GiB).toFixed(2)} GiB`;
   const defaults = Object.freeze({
     world: 512,
     pp: 8,
@@ -278,15 +279,27 @@
     return { tensors, T, R, localExperts: experts / c.ep, rowsPerExpert: R / (experts / c.ep) };
   }
 
+  // Custom marks: true keeps a tensor in HBM, "offload" keeps it in host memory
+  // until backward, false regenerates it. Offloaded tensors are still saved.
   function isSaved(row, c, marks = {}) {
     if (row.alias) return false;
     if (c.ac === "full") return row.id === "stream";
-    if (c.ac === "custom" && Object.prototype.hasOwnProperty.call(marks, row.id)) return marks[row.id] === true;
+    if (c.ac === "custom" && Object.prototype.hasOwnProperty.call(marks, row.id)) return marks[row.id] === true || marks[row.id] === "offload";
     return row.save;
   }
 
+  function isOffloaded(row, c, marks = {}) {
+    return !row.alias && c.ac === "custom" && marks[row.id] === "offload";
+  }
+
+  // Saved bytes that stay in HBM.
   function savedForLayer(layer, c, marks = {}) {
-    return sum(tensorCatalog(layer, c).tensors, (row) => (isSaved(row, c, marks) ? row.bytes : 0));
+    return sum(tensorCatalog(layer, c).tensors, (row) => (isSaved(row, c, marks) && !isOffloaded(row, c, marks) ? row.bytes : 0));
+  }
+
+  // Saved bytes parked in host memory between forward and backward.
+  function offloadedForLayer(layer, c, marks = {}) {
+    return sum(tensorCatalog(layer, c).tensors, (row) => (isOffloaded(row, c, marks) ? row.bytes : 0));
   }
 
   function chunkActivations(chunk, c, marks = {}) {
@@ -298,9 +311,10 @@
         ? []
         : Array.from({ length: Math.floor(last / c.interval) + 1 }, (_, i) => i * c.interval).filter((birth) => !boundaries.has(birth));
     const layerBytes = sum(chunk.layers, (layer) => savedForLayer(layer, c, marks));
+    const offloadBytes = sum(chunk.layers, (layer) => offloadedForLayer(layer, c, marks));
     // A residual bank born at an already-counted local boundary is a reference.
     const bankBytes = incomingBanks.length * T * A.D * 2;
-    return { layerBytes, bankBytes, incomingBanks, bytes: layerBytes + bankBytes };
+    return { layerBytes, bankBytes, offloadBytes, incomingBanks, bytes: layerBytes + bankBytes };
   }
 
   function schedule(c, rank, weights = Array(c.vp).fill(1)) {
@@ -416,10 +430,20 @@
         rank,
         saves.map((save) => save.bytes)
       );
-      return { rank, chunks: rankChunks, saves, timeline };
+      const hostTimeline = schedule(
+        c,
+        rank,
+        saves.map((save) => save.offloadBytes)
+      );
+      return { rank, chunks: rankChunks, saves, timeline, hostTimeline };
     });
     const stage = stages[c.stage];
     const activation = c.phase === "optimizer" ? 0 : stage.timeline.peak;
+    // One layer's offloaded tensors drain to the host while the next layer
+    // produces its own; backward prefetches one layer ahead. Two layers bound it.
+    const maxOffloadLayer = Math.max(0, ...layers.map((layer) => offloadedForLayer(layer, c, marks)));
+    const offloadStaging = c.phase === "optimizer" ? 0 : 2 * maxOffloadLayer;
+    const hostActivation = c.phase === "optimizer" ? 0 : stage.hostTimeline.peak;
     const activeCandidates =
       c.phase === "optimizer" || c.ac !== "full"
         ? 0
@@ -460,6 +484,14 @@
         }; aliases within a chunk are counted once.`,
       },
       {
+        key: "offload",
+        label: "Offload staging buffers",
+        value: offloadStaging,
+        detail: `Two layers' offloaded tensors: one draining to host memory, one being produced or prefetched. ${bytesText(
+          hostActivation
+        )} of offloaded activations sit in host memory at this rank's peak.`,
+      },
+      {
         key: "working",
         label: "Active recompute candidates",
         value: activeCandidates,
@@ -493,6 +525,8 @@
       fullGrad,
       reducedGrad,
       stateTotal: master + momentum + adamState + reducedGrad,
+      hostActivation,
+      offloadStaging,
       budget: sum(parts, (part) => part.value),
       parts,
       tokens: (c.rows * c.seq) / c.cp,
@@ -536,7 +570,9 @@
     parameterGroups,
     tensorCatalog,
     isSaved,
+    isOffloaded,
     savedForLayer,
+    offloadedForLayer,
     chunkActivations,
     schedule,
     parameterCopies,

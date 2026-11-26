@@ -1,8 +1,52 @@
 ((root) => {
   const A = typeof module === "object" && module.exports ? require("./kimi-k3-accounting.js") : root.KimiK3Model;
+  // The memory study's tensor catalog prices offloaded activation bytes.
+  const M = typeof module === "object" && module.exports ? require("./kimi-k3-memory-model.js") : root.KimiK3Memory;
   const { D, H, K, Z, F, experts, topK } = A;
   const sum = (items, get) => items.reduce((total, item) => total + get(item), 0);
-  const referenceRates = Object.freeze({ gemm: 1800, fp8Gemm: 3600, hbm: 8, nvl: 900, network: 100 });
+  // host: GPU <-> CPU memory link (NVLink-C2C on Grace systems) per GPU, one direction, while both GPUs
+  // on a Grace copy in both directions at once and share its memory bandwidth. An editable planning
+  // input for activation offload, not an advertised link rate.
+  const referenceRates = Object.freeze({ gemm: 1800, fp8Gemm: 3600, hbm: 8, nvl: 900, network: 100, host: 85 });
+  // Selective checkpointing regions. A region is recomputed, kept in HBM, or offloaded to host memory
+  // until backward. Tensor ids come from the memory study's catalog: the inputs a region's backward needs
+  // so that its forward does not replay.
+  const regionModes = ["recompute", "save", "offload"];
+  const regionTensors = Object.freeze({
+    attnProj: ["attn_norm", "kda_cat", "kda_fa", "kda_fg", "output_gate", "gated_o", "mla_qa", "mla_qnorm", "mla_kva", "mla_kvnorm"],
+    attnCore: [
+      "kda_conv",
+      "kda_q_norm",
+      "kda_k_norm",
+      "kda_decay",
+      "kda_beta",
+      "kda_o",
+      "kda_rstd",
+      "mla_q",
+      "mla_kvb",
+      "mla_k",
+      "mla_o",
+      "mla_lse",
+      "mla_rstd",
+    ],
+    ffn: [
+      "ffn_norm",
+      "router_logits",
+      "router_scores",
+      "route_weights",
+      "route_ids",
+      "latent",
+      "combined",
+      "combined_norm",
+      "shared_gate_up",
+      "shared_product",
+      "dense_gate",
+      "dense_up",
+      "dense_product",
+    ],
+    routed: ["dispatched", "expert_gate_up", "expert_product", "expert_down"],
+  });
+  const regionKeys = Object.keys(regionTensors);
   const rateKeys = Object.keys(referenceRates);
   const hardwareProfiles = {
     gb200: {
@@ -30,6 +74,10 @@
     mbs: 64,
     segments: 1,
     ac: "full",
+    attnProj: "recompute",
+    attnCore: "recompute",
+    ffn: "recompute",
+    routed: "recompute",
     policy: "reference",
     precision: "bf16",
     routingMap: "none",
@@ -62,6 +110,17 @@
     };
   }
 
+  function gemmRegion(gemm) {
+    if (gemm.routed) return "routed";
+    if (gemm.name.startsWith("KDA ") || gemm.name.startsWith("MLA ")) return "attnProj";
+    return "ffn";
+  }
+
+  // Whether a checkpointed region replays its forward during backward.
+  function replays(region, config) {
+    return config.ac === "full" || (config.ac === "selective" && config[region] === "recompute");
+  }
+
   function gemmPhases(gemm, config) {
     const { m, n, k } = gemm;
     const phases = [
@@ -69,7 +128,7 @@
       { ...gemm, m, n: k, k: n, phase: "dgrad" },
       { ...gemm, m: k, n, k: m, phase: "wgrad" },
     ];
-    if (config.ac === "full" && !gemm.head) phases.push({ ...gemm, phase: "recompute" });
+    if (!gemm.head && replays(gemmRegion(gemm), config)) phases.push({ ...gemm, phase: "recompute" });
     return phases.map((phase) => gemmCost(phase, config));
   }
 
@@ -80,8 +139,20 @@
     const forward = mla ? H * (192 + 128) * (segment + 1) : H * (6 * K * K + 10 * config.kdaChunk * K);
     const model = 3 * forward;
     const flashReplay = mla ? H * 192 * (segment + 1) : 0;
-    const checkpoint = config.ac === "full" ? forward : 0;
+    const checkpoint = replays("attnCore", config) ? forward : 0;
     return { forward, model, flashReplay, checkpoint, issued: model + flashReplay + checkpoint };
+  }
+
+  // Bytes one microbatch of this layer parks in host memory. A tensor named by an offloaded region
+  // stays in HBM instead when another region that also needs it is saved.
+  function offloadBytesForLayer(layer, config) {
+    if (config.ac !== "selective") return 0;
+    const mode = {};
+    for (const region of regionKeys)
+      for (const id of regionTensors[region])
+        if (config[region] === "save" || (config[region] === "offload" && mode[id] !== "save")) mode[id] = config[region];
+    const catalog = M.tensorCatalog(layer, { rows: config.rows, seq: config.seq, cp: config.cp, imbalance: 1 });
+    return sum(catalog.tensors, (row) => (!row.alias && mode[row.id] === "offload" ? row.bytes : 0));
   }
 
   function remoteCopies(config) {
@@ -168,7 +239,8 @@
     if (config.vp === 1 && (config.pp - 1) * Math.ceil(A.layers.length / config.pp) >= A.layers.length)
       throw new RangeError("The contiguous PP split cannot create empty stages.");
     for (const [key, values] of Object.entries({
-      ac: ["full", "none"],
+      ac: ["full", "none", "selective"],
+      ...Object.fromEntries(regionKeys.map((region) => [region, regionModes])),
       policy: ["reference", "reshard", "retain", "reshard-deferred"],
       precision: ["bf16", "mxfp8-experts"],
       routingMap: ["none", "hybridep"],
@@ -184,7 +256,8 @@
     if (config.seq % config.segments || config.seq % config.cp) throw new RangeError("Context must divide evenly into segments and CP shards.");
     if (config.domain > stageRanks || stageRanks % config.domain)
       throw new RangeError("Stage-local ranks per NVLink domain must divide the stage group.");
-    const full = config.ac === "full";
+    // Routed experts that replay also repeat their dispatch and combine.
+    const full = replays("routed", config);
     const tokens = (config.rows * config.seq) / config.cp;
     const chunks = virtualChunks(config);
     const ppEdges = pipelineEdges(chunks, config, tokens);
@@ -278,6 +351,10 @@
           network: config.ppLink === "network" ? ppBytes : 0,
         },
       ];
+      // Offloaded tensors go to host memory in forward and come back in backward: equal one-way volumes.
+      const offloadBytesPerMicrobatch = sum(owned.layers, (layer) => offloadBytesForLayer(layer, config));
+      const hostBytes = config.mbs * offloadBytesPerMicrobatch;
+      const hostSeconds = hostBytes / (config.host * 1e9);
       const nvlSeconds = sum(traffic, (item) => item.nvl) / (config.nvl * 1e9);
       const networkSeconds = sum(traffic, (item) => item.network) / (config.network * 1e9);
       const stored = (owned.dense + owned.routed) / stageRanks;
@@ -306,6 +383,9 @@
         traffic,
         nvlSeconds,
         networkSeconds,
+        offloadBytesPerMicrobatch,
+        hostBytes,
+        hostSeconds,
         stateBytes,
         before,
         after,
@@ -318,10 +398,12 @@
     const computeStage = stages.reduce((best, stage) => (stage.computeSeconds > best.computeSeconds ? stage : best));
     const nvlStage = stages.reduce((best, stage) => (stage.nvlSeconds > best.nvlSeconds ? stage : best));
     const networkStage = stages.reduce((best, stage) => (stage.networkSeconds > best.networkSeconds ? stage : best));
+    const hostStage = stages.reduce((best, stage) => (stage.hostSeconds > best.hostSeconds ? stage : best));
+    const hostSeconds = hostStage.hostSeconds;
     const computeSeconds = computeStage.computeSeconds;
     const nvlSeconds = nvlStage.nvlSeconds;
     const networkSeconds = networkStage.networkSeconds;
-    const resourceSeconds = Math.max(computeSeconds, nvlSeconds, networkSeconds);
+    const resourceSeconds = Math.max(computeSeconds, nvlSeconds, networkSeconds, hostSeconds);
     const bubbleRatio = config.vp === 1 ? (config.pp - 1) / config.mbs : (config.pp - 1) / (config.mbs * config.vp);
     const bubbleSeconds = computeSeconds * bubbleRatio;
     const sketchSeconds = resourceSeconds + bubbleSeconds;
@@ -383,9 +465,11 @@
       computeStage,
       nvlStage,
       networkStage,
+      hostStage,
       computeSeconds,
       nvlSeconds,
       networkSeconds,
+      hostSeconds,
       resourceSeconds,
       bubbleRatio,
       bubbleSeconds,
@@ -399,7 +483,23 @@
     };
   }
 
-  const api = { defaults, hardwareProfiles, rateKeys, calculate, virtualChunks, gemmCost, gemmPhases, attentionWork, collectiveBytes, remoteCopies };
+  const api = {
+    defaults,
+    hardwareProfiles,
+    rateKeys,
+    regionKeys,
+    regionModes,
+    regionTensors,
+    calculate,
+    virtualChunks,
+    gemmCost,
+    gemmPhases,
+    gemmRegion,
+    attentionWork,
+    offloadBytesForLayer,
+    collectiveBytes,
+    remoteCopies,
+  };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.KimiK3Roofline = api;
 })(typeof window === "undefined" ? globalThis : window);

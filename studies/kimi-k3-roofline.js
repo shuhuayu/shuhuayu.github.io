@@ -43,6 +43,8 @@
       vp.value = vpOptions.filter((option) => !option.disabled).at(-1).value;
       changes.push(`VPP ${before} -> ${vp.value} to keep decoder chunks nonempty`);
     }
+    // Region choices apply only to selective checkpointing.
+    for (const region of R.regionKeys) controls[region].disabled = controls.ac.value !== "selective";
     selectedStage = Math.min(selectedStage, Number(controls.pp.value) - 1);
     return changes;
   }
@@ -206,7 +208,11 @@
         { label: "Learned matrices: forward + backward", value: 6 * A.linearParams, color: "kda" },
         { label: "KDA core: algorithmic contractions", value: kda, color: "roof-blue" },
         { label: "MLA core: causal contractions", value: mla, color: "mla" },
-        { label: "Full layer checkpoint replay", value: Math.max(0, checkpoint), color: "moe" },
+        {
+          label: result.config.ac === "selective" ? "Recomputed-region replay" : "Full layer checkpoint replay",
+          value: Math.max(0, checkpoint),
+          color: "moe",
+        },
         { label: "FlashAttention QK replay", value: flash, color: "gold" },
       ],
       (value) => `${number(value / 1e9)} GF/tok`
@@ -287,12 +293,13 @@
         { label: `Modeled compute / PP ${result.computeStage.rank}`, value: result.computeSeconds, color: "kda" },
         { label: `Shared NVLink budget / PP ${result.nvlStage.rank}`, value: result.nvlSeconds, color: "moe" },
         { label: `Shared NIC budget / PP ${result.networkStage.rank}`, value: result.networkSeconds, color: "mla" },
+        { label: `Host link (offload) / PP ${result.hostStage.rank}`, value: result.hostSeconds, color: "gold" },
       ],
       seconds
     );
     text(
       "resource-summary",
-      `Resource-load envelope = max(compute, shared NVLink, shared NIC) = ${seconds(result.resourceSeconds)}. Adding the nominal ${
+      `Resource-load envelope = max(compute, shared NVLink, shared NIC, host link) = ${seconds(result.resourceSeconds)}. Adding the nominal ${
         result.pipeline.estimated ? "balanced-chunk VPP estimate" : "balanced-stage compute bubble"
       } (${seconds(result.bubbleSeconds)}) gives the ${seconds(
         result.sketchSeconds
@@ -426,7 +433,7 @@
     get("roof-recipe-tflops").dataset.tflops = current.resourceModelTFLOPsPerGPU;
     text(
       "roof-sketch-detail",
-      `For this configured recipe: max(compute/HBM, shared NVLink, shared NIC) + ${
+      `For this configured recipe: max(compute/HBM, shared NVLink, shared NIC, host link) + ${
         current.pipeline.estimated ? "estimated interleaved VPP bubble" : "nominal ordinary-1F1B bubble"
       }. ${
         c.cp > 1 ? "CP communication omitted. " : ""
@@ -451,6 +458,7 @@
     long: { seq: 65536, cp: 16 },
     retain: { policy: "retain" },
     vpp2: { vp: 2 },
+    offload: { ac: "selective", attnProj: "offload", attnCore: "offload" },
   };
   document.querySelectorAll("[data-preset]").forEach((button) =>
     button.addEventListener("click", () => {
@@ -542,6 +550,7 @@
             computeSeconds: current.computeSeconds,
             nvlSeconds: current.nvlSeconds,
             networkSeconds: current.networkSeconds,
+            hostSeconds: current.hostSeconds,
             nominalBubbleSeconds: current.bubbleSeconds,
             sketchSeconds: current.sketchSeconds,
           },
@@ -553,6 +562,8 @@
             computeSeconds: stage.computeSeconds,
             nvlSeconds: stage.nvlSeconds,
             networkSeconds: stage.networkSeconds,
+            offloadBytesPerMicrobatch: stage.offloadBytesPerMicrobatch,
+            hostSeconds: stage.hostSeconds,
             traffic: stage.traffic,
             expertNSFlops: stage.nsFlops,
           })),
@@ -595,10 +606,17 @@
       "hbm_tb_s",
       "nvl_gb_s",
       "network_gb_s",
+      "host_gb_s",
+      "attn_proj",
+      "attn_core",
+      "ffn",
+      "routed",
       "state_bytes",
       "compute_sketch_s",
       "nvl_service_s",
       "network_service_s",
+      "host_offload_bytes",
+      "host_service_s",
       "pp_outbound_bytes",
       "expert_ns_flops",
     ];
@@ -635,10 +653,17 @@
       c.hbm,
       c.nvl,
       c.network,
+      c.host,
+      c.attnProj,
+      c.attnCore,
+      c.ffn,
+      c.routed,
       stage.stateBytes,
       stage.computeSeconds,
       stage.nvlSeconds,
       stage.networkSeconds,
+      stage.hostBytes,
+      stage.hostSeconds,
       stage.ppBytes,
       stage.nsFlops,
     ]);
