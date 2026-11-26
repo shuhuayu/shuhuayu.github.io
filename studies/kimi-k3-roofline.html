@@ -276,6 +276,19 @@ Separate distributed model:
               <option>4</option>
               <option>8</option>
               <option>16</option>
+              <option>32</option>
+            </select></label
+          >
+          <label
+            >MLA CP backend<select id="roof-cpMla">
+              <option value="ulysses" selected>Ulysses head all-to-all</option>
+              <option value="allgather-kv">All-gather KV latent</option>
+            </select></label
+          >
+          <label
+            >KDA CP backend<select id="roof-cpKda">
+              <option value="state" selected>State summaries (Attention Gym)</option>
+              <option value="ulysses">Ulysses head all-to-all</option>
             </select></label
           >
           <label
@@ -296,6 +309,8 @@ Separate distributed model:
               <option>16384</option>
               <option>32768</option>
               <option>65536</option>
+              <option>131072</option>
+              <option>1048576</option>
             </select></label
           >
           <label
@@ -409,6 +424,7 @@ Separate distributed model:
           <label>HBM ceiling, TB/s<input id="roof-hbm" type="number" min="0.5" max="8" step="any" value="8" /></label>
           <label>NVLink, one-way GB/s<input id="roof-nvl" type="number" min="25" max="900" step="any" value="900" /></label>
           <label>Network, one-way GB/s<input id="roof-network" type="number" min="5" max="200" step="any" value="100" /></label>
+          <label>CP collective latency, us<input id="roof-cpLatency" type="number" min="0" max="1000" step="any" value="25" /></label>
           <label
             >Host link, one-way GB/s<input
               id="roof-host"

@@ -12,7 +12,8 @@ const close = (actual, expected) => assert.ok(Math.abs(actual - expected) <= 1e-
 
 test("VPP1 preserves the complete pre-VPP calculation across frozen representative recipes", () => {
   assert.equal(legacyVPP1.sourceCommit, "5903634fb9e3376dae7b4c6289430e2b1fcf80f2");
-  for (const { input, sha256 } of legacyVPP1.cases) {
+  assert.equal(legacyVPP1.noCpSourceCommit, "123799e14b782261dd8cee80e4258a1c6d3fd34e");
+  for (const { input, sha256, noCpSha256 } of legacyVPP1.cases) {
     for (const config of [input, { ...input, vp: 1 }]) {
       const result = JSON.parse(JSON.stringify(R.calculate(config)));
       // Remove only the added VPP metadata, not any existing calculation or parameter/traffic detail.
@@ -28,7 +29,21 @@ test("VPP1 preserves the complete pre-VPP calculation across frozen representati
       delete result.hostSeconds;
       for (const stage of [...result.stages, result.computeStage, result.nvlStage, result.networkStage])
         for (const key of ["offloadBytesPerMicrobatch", "hostBytes", "hostSeconds"]) delete stage[key];
-      assert.equal(createHash("sha256").update(JSON.stringify(result)).digest("hex"), sha256, JSON.stringify(config));
+      // Remove only the added CP metadata; with CP 1 it is inert.
+      for (const key of ["cpMla", "cpKda", "cpLatency"]) delete result.config[key];
+      delete result.criticalStage;
+      delete result.criticalSeconds;
+      for (const stage of [...result.stages, result.computeStage, result.nvlStage, result.networkStage])
+        for (const key of ["cpTraffic", "cpCollectives", "cpFlops", "cpParts", "cpSeconds", "criticalSeconds"]) delete stage[key];
+      let expected = sha256;
+      if (input.cp > 1) {
+        // CP time now lengthens the critical path, so only the step sketch and its throughput change.
+        // Every other term must match the pre-CP model (hashes from noCpSourceCommit, same deletions).
+        for (const key of ["resourceSeconds", "bubbleSeconds", "sketchSeconds", "resourceTokensPerSecondPerGPU", "resourceModelTFLOPsPerGPU"])
+          delete result[key];
+        expected = noCpSha256;
+      }
+      assert.equal(createHash("sha256").update(JSON.stringify(result)).digest("hex"), expected, JSON.stringify(config));
     }
   }
 });
@@ -639,6 +654,66 @@ test("each region removes only its own replay and offloaded bytes cross the host
   // The regions name disjoint catalog tensors, and every id exists in the memory study.
   const ids = R.regionKeys.flatMap((region) => R.regionTensors[region]);
   assert.equal(new Set(ids).size, ids.length);
-  const catalog = new Set([0, 1, 3].flatMap((index) => M.tensorCatalog(A.layers[index], M.normalize({})).tensors.map((row) => row.id)));
+  const catalogConfigs = [M.normalize({}), M.normalize({ cp: 2, cpMla: "allgather-kv" })];
+  const catalog = new Set(
+    catalogConfigs.flatMap((config) => [0, 1, 3].flatMap((index) => M.tensorCatalog(A.layers[index], config).tensors.map((row) => row.id)))
+  );
   for (const id of ids) assert.ok(catalog.has(id), id);
+});
+
+test("CP 1 adds nothing to the critical path", () => {
+  const x = R.calculate();
+  for (const stage of x.stages) {
+    assert.equal(stage.cpSeconds, 0);
+    assert.equal(stage.criticalSeconds, stage.computeSeconds);
+  }
+  assert.equal(x.criticalSeconds, x.computeSeconds);
+  assert.equal(R.calculate({ cpMla: "allgather-kv", cpKda: "ulysses", cpLatency: 1000 }).sketchSeconds, x.sketchSeconds);
+});
+
+test("CP prices each backend's received bytes, collectives and extra work per layer and microbatch", () => {
+  const { H, K, C } = A;
+  const base = { seq: 65536, cp: 8, pp: 8, ep: 64, mbs: 32, ac: "selective", attnCore: "save" };
+  const T = 65536 / 8;
+  const mla = A.layers.find((layer) => layer.mla);
+  const kda = A.layers.find((layer) => !layer.mla);
+  const work = (layer, input) => R.cpLayerWork(layer, R.calculate({ ...base, ...input }).config);
+  const ulysses = work(mla, {});
+  close(ulysses.forwardBytes, T * H * 576 * 2 * (7 / 8) + T * 64 * 2 * 7);
+  close(ulysses.backwardBytes, ulysses.forwardBytes);
+  assert.equal(ulysses.collectives, 6);
+  const gathered = work(mla, { cpMla: "allgather-kv" });
+  close(gathered.forwardBytes, T * 576 * 2 * 7);
+  close(gathered.backwardBytes, T * 576 * 4 * 7);
+  assert.ok(gathered.gemmSeconds > 0);
+  const state = work(kda, {});
+  close(state.forwardBytes, 7 * (H * 2 * K * K * 4 + 9 * C * 2));
+  close(state.flops, 2 * T * H * 8 * K * K);
+  close(work(kda, { cpKda: "ulysses" }).forwardBytes, T * H * (5 * K + 1) * 2 * (7 / 8));
+  // A recomputed attention core repeats its forward communication.
+  const replayed = work(mla, { attnCore: "recompute" });
+  close(replayed.forwardBytes, 2 * ulysses.forwardBytes);
+  close(replayed.backwardBytes, ulysses.backwardBytes);
+  assert.equal(replayed.collectives, 9);
+});
+
+test("CP bytes move to the network only for peers outside one NVLink domain", () => {
+  const input = { seq: 65536, cp: 16, pp: 8, ep: 64, mbs: 16 };
+  const inside = R.calculate({ ...input, domain: 64 }).stages[0];
+  const split = R.calculate({ ...input, domain: 8 }).stages[0];
+  assert.equal(inside.cpTraffic.network, 0);
+  const total = inside.cpTraffic.nvl;
+  close(split.cpTraffic.nvl, (total * 7) / 15);
+  close(split.cpTraffic.network, (total * 8) / 15);
+  const x = R.calculate({ ...input, domain: 64 });
+  assert.equal(x.resourceSeconds >= x.criticalSeconds, true);
+  close(x.bubbleSeconds, x.criticalSeconds * x.bubbleRatio);
+  assert.ok(x.criticalSeconds > x.computeSeconds);
+});
+
+test("Ulysses CP must divide the 96 heads; all-gather K/V with state passing need not", () => {
+  const input = { seq: 1048576, cp: 64, pp: 8, ep: 64, mbs: 1 };
+  assert.throws(() => R.calculate(input), /CP must divide 96/);
+  assert.throws(() => R.calculate({ ...input, cpMla: "allgather-kv", cpKda: "ulysses" }), /CP must divide 96/);
+  assert.ok(R.calculate({ ...input, cpMla: "allgather-kv" }).criticalSeconds > 0);
 });

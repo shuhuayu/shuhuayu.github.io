@@ -23,6 +23,7 @@
       "kda_o",
       "kda_rstd",
       "mla_q",
+      "mla_kv_gathered",
       "mla_kvb",
       "mla_k",
       "mla_o",
@@ -85,8 +86,14 @@
     domain: 64,
     copies: "assignment",
     ppLink: "network",
+    // Context-parallel backends; they matter only when CP > 1. cpLatency is a planning input: the
+    // fixed cost, in microseconds, of one CP collective on the critical path.
+    cpMla: "ulysses",
+    cpKda: "state",
+    cpLatency: 25,
     ...hardwareProfiles.gb200.rates,
   };
+  const cpModes = Object.freeze({ cpMla: ["ulysses", "allgather-kv"], cpKda: ["state", "ulysses"] });
 
   function gemmCost(gemm, config) {
     const { m, n, k } = gemm;
@@ -151,7 +158,7 @@
     for (const region of regionKeys)
       for (const id of regionTensors[region])
         if (config[region] === "save" || (config[region] === "offload" && mode[id] !== "save")) mode[id] = config[region];
-    const catalog = M.tensorCatalog(layer, { rows: config.rows, seq: config.seq, cp: config.cp, imbalance: 1 });
+    const catalog = M.tensorCatalog(layer, { rows: config.rows, seq: config.seq, cp: config.cp, imbalance: 1, cpMla: config.cpMla });
     return sum(catalog.tensors, (row) => (!row.alias && mode[row.id] === "offload" ? row.bytes : 0));
   }
 
@@ -228,6 +235,61 @@
     });
   }
 
+  // Context-parallel work for one layer and one microbatch, from the TorchTitan backends
+  // (models/common/attention/cp_mla.py, cp_kda.py) and Attention Gym's delta-rule CP recipe.
+  // Bytes are received per rank, split between NVLink and the network by the share of CP peers
+  // inside one NVLink domain (TorchTitan orders the mesh pp, dp_shard, cp, tp, so a CP group is
+  // contiguous). These collectives sit between dependent kernels, so their time is charged to the
+  // critical path, not to the overlappable traffic budgets. MLA causal work assumes ideal load
+  // balance: Ulysses gives every rank whole sequences, and all-gather K/V needs a balancer.
+  function cpLayerWork(layer, config) {
+    const { cp } = config;
+    const empty = { forwardBytes: 0, backwardBytes: 0, collectives: 0, flops: 0, gemmSeconds: 0 };
+    if (cp === 1) return empty;
+    const tokens = (config.rows * config.seq) / cp;
+    const share = (cp - 1) / cp;
+    // A recomputed attention core repeats its forward communication in backward.
+    const forwardPasses = replays("attnCore", config) ? 2 : 1;
+    let forwardBytes;
+    let backwardBytes;
+    let collectives;
+    let flops = 0;
+    let gemmSeconds = 0;
+    if (layer.mla && config.cpMla === "ulysses") {
+      // All-to-all of packed Q [H x 192] + KV [H x (128 + 128)] in and the output [H x 128] out;
+      // the headless 64-channel shared key is all-gathered. Backward moves the same volumes.
+      forwardBytes = tokens * H * (192 + 256 + 128) * 2 * share + tokens * 64 * 2 * (cp - 1);
+      backwardBytes = forwardBytes;
+      collectives = 3 * (forwardPasses + 1);
+    } else if (layer.mla) {
+      // All-gather the 576-channel latent; backward reduce-scatters its gradient in FP32
+      // (AllGatherKVMLAFlexAttention reduce_dtype default).
+      forwardBytes = tokens * 576 * 2 * (cp - 1);
+      backwardBytes = tokens * 576 * 4 * (cp - 1);
+      collectives = forwardPasses + 1;
+      // Every rank repeats the KV expansion on the other ranks' gathered tokens.
+      const extra = { name: "MLA KV expansion", m: tokens * (cp - 1), n: H * 256, k: 512, groups: 1 };
+      gemmSeconds = sum(gemmPhases(extra, config), (phase) => phase.seconds);
+    } else if (config.cpKda === "ulysses") {
+      // All-to-all of q/k/v/raw gate [4 x K] + beta in BF16, and the output [K] out.
+      forwardBytes = tokens * H * (4 * K + 1 + K) * 2 * share;
+      backwardBytes = forwardBytes;
+      collectives = 2 * (forwardPasses + 1);
+    } else {
+      // Each rank summarizes its span as one FP32 [H, V + K, K] affine state map, all-gathers the
+      // summaries and folds its predecessors; backward gathers the reverse maps the same way. The
+      // three-token convolution halo of 3C channels rides a second gather in each direction.
+      const summary = H * (K + K) * K * 4 + 3 * 3 * A.C * 2;
+      forwardBytes = summary * (cp - 1);
+      backwardBytes = forwardBytes;
+      collectives = 2 * (forwardPasses + 1);
+      // Estimate: a summary is a state-only pass carrying V + K columns, about 4 (V + K) K
+      // FLOPs per token and head, once forward (per replay) and once for the reverse map.
+      flops = tokens * H * 4 * (K + K) * K * (forwardPasses + 1);
+    }
+    return { forwardBytes: forwardPasses * forwardBytes, backwardBytes, collectives, flops, gemmSeconds };
+  }
+
   function calculate(input = {}) {
     const hardware = input.hardware === undefined ? defaults.hardware : input.hardware;
     if (!Object.keys(hardwareProfiles).includes(hardware)) throw new RangeError("Unknown GPU hardware profile.");
@@ -246,8 +308,12 @@
       routingMap: ["none", "hybridep"],
       copies: ["assignment", "rank"],
       ppLink: ["network", "nvlink"],
+      ...cpModes,
     }))
       if (!values.includes(config[key])) throw new RangeError(`Unknown ${key} policy.`);
+    if (!Number.isFinite(config.cpLatency) || config.cpLatency < 0) throw new RangeError("cpLatency must be a nonnegative finite time.");
+    if (config.cp > 1 && (config.cpMla === "ulysses" || config.cpKda === "ulysses") && H % config.cp)
+      throw new RangeError("Ulysses CP shards the 96 heads, so CP must divide 96.");
     if (!Number.isInteger(config.world / (config.pp * config.cp))) throw new RangeError("PP x CP must divide the configured GPU count.");
     const stageRanks = config.world / config.pp;
     if (experts % config.ep || stageRanks % config.ep) throw new RangeError("EP must divide 896 experts and the ranks of one PP stage.");
@@ -357,6 +423,20 @@
       const hostSeconds = hostBytes / (config.host * 1e9);
       const nvlSeconds = sum(traffic, (item) => item.nvl) / (config.nvl * 1e9);
       const networkSeconds = sum(traffic, (item) => item.network) / (config.network * 1e9);
+      const cpWork = owned.layers.map((layer) => cpLayerWork(layer, config));
+      const cpLocal = Math.min(config.cp, config.domain);
+      const cpNvlShare = config.cp === 1 ? 0 : (cpLocal - 1) / (config.cp - 1);
+      const cpBytes = config.mbs * sum(cpWork, (work) => work.forwardBytes + work.backwardBytes);
+      const cpTraffic = { nvl: cpBytes * cpNvlShare, network: cpBytes * (1 - cpNvlShare) };
+      const cpCollectives = config.mbs * sum(cpWork, (work) => work.collectives);
+      const cpFlops = config.mbs * sum(cpWork, (work) => work.flops);
+      const cpParts = {
+        nvl: cpTraffic.nvl / (config.nvl * 1e9),
+        network: cpTraffic.network / (config.network * 1e9),
+        latency: cpCollectives * config.cpLatency * 1e-6,
+        compute: cpFlops / (config.gemm * 1e12) + config.mbs * sum(cpWork, (work) => work.gemmSeconds),
+      };
+      const cpSeconds = cpParts.nvl + cpParts.network + cpParts.latency + cpParts.compute;
       const stored = (owned.dense + owned.routed) / stageRanks;
       const adam = owned.adam / stageRanks;
       const stateBytes = 12 * (stored - adam) + 16 * adam;
@@ -383,6 +463,12 @@
         traffic,
         nvlSeconds,
         networkSeconds,
+        cpTraffic,
+        cpCollectives,
+        cpFlops,
+        cpParts,
+        cpSeconds,
+        criticalSeconds: computeSeconds + cpSeconds,
         offloadBytesPerMicrobatch,
         hostBytes,
         hostSeconds,
@@ -403,9 +489,12 @@
     const computeSeconds = computeStage.computeSeconds;
     const nvlSeconds = nvlStage.nvlSeconds;
     const networkSeconds = networkStage.networkSeconds;
-    const resourceSeconds = Math.max(computeSeconds, nvlSeconds, networkSeconds, hostSeconds);
+    // CP collectives and summaries serialize with compute; with CP 1 this equals the compute stage.
+    const criticalStage = stages.reduce((best, stage) => (stage.criticalSeconds > best.criticalSeconds ? stage : best));
+    const criticalSeconds = criticalStage.criticalSeconds;
+    const resourceSeconds = Math.max(criticalSeconds, nvlSeconds, networkSeconds, hostSeconds);
     const bubbleRatio = config.vp === 1 ? (config.pp - 1) / config.mbs : (config.pp - 1) / (config.mbs * config.vp);
-    const bubbleSeconds = computeSeconds * bubbleRatio;
+    const bubbleSeconds = criticalSeconds * bubbleRatio;
     const sketchSeconds = resourceSeconds + bubbleSeconds;
     const causalModelFlops = stageRanks * sum(stages, (stage) => stage.learnedModelFlops + stage.coreModelFlops);
     const issuedFlops = stageRanks * sum(stages, (stage) => stage.learnedIssuedFlops + stage.coreIssuedFlops);
@@ -466,6 +555,8 @@
       nvlStage,
       networkStage,
       hostStage,
+      criticalStage,
+      criticalSeconds,
       computeSeconds,
       nvlSeconds,
       networkSeconds,
@@ -490,6 +581,8 @@
     regionKeys,
     regionModes,
     regionTensors,
+    cpModes,
+    cpLayerWork,
     calculate,
     virtualChunks,
     gemmCost,

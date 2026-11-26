@@ -20,7 +20,8 @@
         "seq": 65536,
         "cp": 16
       },
-      "sha256": "89919eabe4211d186f139a2255f8f1a77623756377000a11258906221a22a6a8"
+      "sha256": "89919eabe4211d186f139a2255f8f1a77623756377000a11258906221a22a6a8",
+      "noCpSha256": "cffa666ba088a7b5f940e9813554ddab37346cfc81b9d5076b13bf3a5d5e0368"
     },
     {
       "input": {
@@ -33,7 +34,8 @@
         "ac": "none",
         "policy": "retain"
       },
-      "sha256": "f0281d00690a20c6794e7c7c4271b56dabb37ea5ea5f7abccf4e5de7c6d9ea22"
+      "sha256": "f0281d00690a20c6794e7c7c4271b56dabb37ea5ea5f7abccf4e5de7c6d9ea22",
+      "noCpSha256": "49e0efa76e7a7a0f37f7d6727d849b1e45c1137f607a0fcd1e34e3ea60a13d03"
     },
     {
       "input": {
@@ -46,7 +48,8 @@
         "policy": "reshard",
         "kdaChunk": 128
       },
-      "sha256": "ccd18d7f373809f244b5d7531922e3388549392849664fc677554402a0a4f3fc"
+      "sha256": "ccd18d7f373809f244b5d7531922e3388549392849664fc677554402a0a4f3fc",
+      "noCpSha256": "af85007d7d8de7aff9e84ac37b69d2f3ecd4bf8db7255529300b3be5b32b760a"
     },
     {
       "input": {
@@ -62,7 +65,8 @@
         "routingMap": "hybridep",
         "network": 50
       },
-      "sha256": "745c7a8b22ed64d4c8ffce28d4f558a5a8cc284658c22a2507d17424cac103f5"
+      "sha256": "745c7a8b22ed64d4c8ffce28d4f558a5a8cc284658c22a2507d17424cac103f5",
+      "noCpSha256": "51e4f0a27963644a42193ca652d6a8d6772e0aeabe7079649905f689b721d42b"
     },
     {
       "input": {
@@ -85,5 +89,6 @@
       },
       "sha256": "2317401cd3035e341827c6ed000df609df4ca2e4bb30a96df822bcc6e782589e"
     }
-  ]
+  ],
+  "noCpSourceCommit": "123799e14b782261dd8cee80e4258a1c6d3fd34e"
 }

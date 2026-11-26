@@ -317,3 +317,23 @@ test("offloaded activations leave the HBM schedule but keep a two-layer staging 
   assert.equal(M.calculate({}).offloadStaging, 0);
   assert.equal(M.calculate({ ac: "none" }, { kda_o: "offload" }).hostActivation, 0);
 });
+
+test("CP backends: all-gather K/V materializes full-context K/V; every backend adds its transient buffers", () => {
+  const { H, K } = A;
+  const mla = A.layers.find((layer) => layer.mla);
+  const kda = A.layers.find((layer) => !layer.mla);
+  const config = (input) => M.normalize({ seq: 65536, cp: 8, pp: 8, ep: 64, mbs: 32, ...input });
+  const T = 65536 / 8;
+  const row = (c, id) => M.tensorCatalog(mla, c).tensors.find((tensor) => tensor.id === id);
+  assert.equal(row(config({}), "mla_kvb").bytes, T * H * 256 * 2);
+  assert.equal(row(config({}), "mla_kv_gathered"), undefined);
+  assert.equal(row(config({ cpMla: "allgather-kv" }), "mla_kvb").bytes, 8 * T * H * 256 * 2);
+  assert.equal(row(config({ cpMla: "allgather-kv" }), "mla_kv_gathered").bytes, 8 * T * 576 * 2);
+  assert.equal(M.cpWorkspace(mla, config({ cp: 1, seq: 8192 })), 0);
+  assert.equal(M.cpWorkspace(mla, config({})), T * H * 576 * 2);
+  assert.equal(M.cpWorkspace(kda, config({})), 2 * 8 * H * 2 * K * K * 4);
+  assert.equal(M.cpWorkspace(kda, config({ cpKda: "ulysses" })), T * H * (2 * (4 * K + 1) + K) * 2);
+  const part = (input) => M.calculate({ ...input, seq: 65536, cp: 8, ep: 64, mbs: 32 }).parts.find((p) => p.key === "cp").value;
+  assert.ok(part({ cpMla: "allgather-kv" }) > part({}));
+  assert.throws(() => M.normalize({ seq: 1048576, cp: 64, ep: 8 }), /CP must divide 96/);
+});

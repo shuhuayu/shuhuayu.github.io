@@ -28,6 +28,9 @@
     residual: "stack",
     interval: A.attnResBlockSize,
     imbalance: 1,
+    // Context-parallel backends; they change memory only when CP > 1.
+    cpMla: "ulysses",
+    cpKda: "state",
   });
 
   function normalize(input = {}) {
@@ -50,8 +53,12 @@
       phase: ["forward", "backward", "optimizer"],
       vision: ["on", "off"],
       residual: ["stack", "list"],
+      cpMla: ["ulysses", "allgather-kv"],
+      cpKda: ["state", "ulysses"],
     }))
       if (!choices.includes(c[key])) throw new RangeError(`Unsupported ${key}: ${c[key]}`);
+    if (c.cp > 1 && (c.cpMla === "ulysses" || c.cpKda === "ulysses") && A.H % c.cp)
+      throw new RangeError("Ulysses CP shards the 96 heads, so CP must divide 96");
     if (c.sched === "1f1b" && c.vp !== 1) throw new RangeError("Ordinary 1F1B has one local stage; choose interleaved for VP > 1");
     const rounds = Math.max(1, Math.floor(c.mbs / c.pp));
     if (c.sched === "interleaved" && c.mbs % rounds !== 0)
@@ -141,6 +148,9 @@
     const { D, H, K, C, Z, F, experts, topK } = A;
     const T = (c.rows * c.seq) / c.cp;
     const R = Math.ceil(T * topK * c.imbalance);
+    // All-gather K/V CP projects and materializes K/V for the whole context on every rank.
+    const gatheredKV = c.cp > 1 && c.cpMla === "allgather-kv";
+    const TK = gatheredKV ? T * c.cp : T;
     const tensors = [];
     const add = (id, label, shape, logical, options = {}) => {
       const row = { id, label, shape, logical, dtype: "BF16", save: true, group: "input", note: "", ...options };
@@ -166,19 +176,27 @@
         "A slice of the 576-channel projection, not another allocation."
       );
       alias("mla_shared", "Shared 64-channel key view", [T, 64], "[T, 64]", "mla_kva", "kva", "The headless key slice bypasses KV expansion.");
+      if (gatheredKV)
+        add("mla_kv_gathered", "All-gathered KV latent + shared key", [TK, 576], "[CP x T, 576]", {
+          group: "core",
+          note: "All-gather K/V CP output; the KV expansion below runs on every rank's tokens.",
+        });
       add("mla_kvnorm", "Normalized KV latent", [T, 512], "[T, 512]", { group: "kva" });
-      add("mla_kvb", "Expanded K-nope + V", [T, H, 256], "[T, H, 256]", { group: "kvb" });
-      alias("mla_v", "V view", [T, H, 128], "[T, H, 128]", "mla_kvb", "kvb", "Retaining V can retain its entire K/V backing allocation.");
+      add("mla_kvb", "Expanded K-nope + V", [TK, H, 256], gatheredKV ? "[CP x T, H, 256]" : "[T, H, 256]", { group: "kvb" });
+      alias("mla_v", "V view", [TK, H, 128], "[T, H, 128]", "mla_kvb", "kvb", "Retaining V can retain its entire K/V backing allocation.");
       alias(
         "mla_expand",
         "Shared key expanded over heads",
-        [T, H, 64],
+        [TK, H, 64],
         "[T, H, 64]",
         "mla_kva",
         "kvb",
         "expand() is a zero-stride view; it has no independent storage."
       );
-      add("mla_k", "Concatenated full K", [T, H, 192], "[T, H, 192]", { group: "kvb", note: "Unlike expand(), torch.cat creates a new buffer." });
+      add("mla_k", "Concatenated full K", [TK, H, 192], gatheredKV ? "[CP x T, H, 192]" : "[T, H, 192]", {
+        group: "kvb",
+        note: "Unlike expand(), torch.cat creates a new buffer.",
+      });
       add("mla_o", "Varlen attention output", [T, H, K], "[T, H, K]", { group: "core" });
       add("mla_lse", "Attention log-sum-exp", [T, H], "[T, H]", {
         group: "core",
@@ -277,6 +295,21 @@
       note: "The next layer's boundary input may be this tensor; do not count both as separate storage.",
     });
     return { tensors, T, R, localExperts: experts / c.ep, rowsPerExpert: R / (experts / c.ep) };
+  }
+
+  // Transient CP buffers of one layer while it runs (the sum of a layer's live copies, an allowance,
+  // not a measured peak). Ulysses keeps a token-sharded and a head-sharded copy of what it moves;
+  // all-gather K/V gathers the latent and materializes full-context K/V unless they are saved
+  // (then the catalog already counts them); KDA state passing gathers one FP32 summary per rank
+  // in each direction.
+  function cpWorkspace(layer, c) {
+    if (c.cp === 1) return 0;
+    const { H, K } = A;
+    const T = (c.rows * c.seq) / c.cp;
+    if (layer.mla && c.cpMla === "ulysses") return T * H * (192 + 256 + 128) * 2;
+    if (layer.mla) return T * c.cp * (576 + H * (256 + 192)) * 2;
+    if (c.cpKda === "ulysses") return T * H * (2 * (4 * K + 1) + K) * 2;
+    return 2 * c.cp * H * (K + K) * K * 4;
   }
 
   // Custom marks: true keeps a tensor in HBM, "offload" keeps it in host memory
@@ -448,6 +481,7 @@
       c.phase === "optimizer" || c.ac !== "full"
         ? 0
         : Math.max(0, ...layers.map((layer) => sum(tensorCatalog(layer, c).tensors, (row) => (row.save && row.id !== "stream" ? row.bytes : 0))));
+    const cpBuffers = c.phase === "optimizer" ? 0 : Math.max(0, ...layers.map((layer) => cpWorkspace(layer, c)));
     const bankSlots = Math.max(0, ...layers.map((layer) => Math.floor(layer.index / c.interval) + 2));
     const residualStack = c.phase === "optimizer" || c.residual === "list" ? 0 : ((c.rows * c.seq) / c.cp) * bankSlots * A.D * 2;
     const reserve = c.reserve * GiB;
@@ -490,6 +524,15 @@
         detail: `Two layers' offloaded tensors: one draining to host memory, one being produced or prefetched. ${bytesText(
           hostActivation
         )} of offloaded activations sit in host memory at this rank's peak.`,
+      },
+      {
+        key: "cp",
+        label: "CP communication buffers",
+        value: cpBuffers,
+        detail:
+          c.cp === 1
+            ? "No context parallelism."
+            : `One layer's transient CP copies (MLA ${c.cpMla}, KDA ${c.cpKda}); an allowance for the largest layer on this rank.`,
       },
       {
         key: "working",
@@ -569,6 +612,7 @@
     partitionChunks,
     parameterGroups,
     tensorCatalog,
+    cpWorkspace,
     isSaved,
     isOffloaded,
     savedForLayer,

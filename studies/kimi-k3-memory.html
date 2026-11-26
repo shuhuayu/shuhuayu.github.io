@@ -210,6 +210,19 @@ Ideal 512-way average = 60.70 GiB / GPU</pre
               <option>4</option>
               <option>8</option>
               <option>16</option>
+              <option>32</option>
+            </select></label
+          >
+          <label
+            >MLA CP backend<select id="mem-cpMla">
+              <option value="ulysses" selected>Ulysses head all-to-all</option>
+              <option value="allgather-kv">All-gather KV latent</option>
+            </select></label
+          >
+          <label
+            >KDA CP backend<select id="mem-cpKda">
+              <option value="state" selected>State summaries (Attention Gym)</option>
+              <option value="ulysses">Ulysses head all-to-all</option>
             </select></label
           >
           <label
@@ -220,6 +233,8 @@ Ideal 512-way average = 60.70 GiB / GPU</pre
               <option>16384</option>
               <option>32768</option>
               <option>65536</option>
+              <option>131072</option>
+              <option>1048576</option>
             </select></label
           >
           <label

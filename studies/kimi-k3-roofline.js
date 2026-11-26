@@ -291,6 +291,7 @@
       "resource-bars",
       [
         { label: `Modeled compute / PP ${result.computeStage.rank}`, value: result.computeSeconds, color: "kda" },
+        { label: `CP on the critical path / PP ${result.criticalStage.rank}`, value: result.criticalStage.cpSeconds, color: "kda" },
         { label: `Shared NVLink budget / PP ${result.nvlStage.rank}`, value: result.nvlSeconds, color: "moe" },
         { label: `Shared NIC budget / PP ${result.networkStage.rank}`, value: result.networkSeconds, color: "mla" },
         { label: `Host link (offload) / PP ${result.hostStage.rank}`, value: result.hostSeconds, color: "gold" },
@@ -299,7 +300,9 @@
     );
     text(
       "resource-summary",
-      `Resource-load envelope = max(compute, shared NVLink, shared NIC, host link) = ${seconds(result.resourceSeconds)}. Adding the nominal ${
+      `Resource-load envelope = max(compute + CP, shared NVLink, shared NIC, host link) = ${seconds(
+        result.resourceSeconds
+      )}. CP collectives and KDA state summaries wait on the kernels around them, so they add to compute instead of overlapping it. Adding the nominal ${
         result.pipeline.estimated ? "balanced-chunk VPP estimate" : "balanced-stage compute bubble"
       } (${seconds(result.bubbleSeconds)}) gives the ${seconds(
         result.sketchSeconds
@@ -548,6 +551,7 @@
             resourceModelTokensPerSecondPerGPU: current.resourceTokensPerSecondPerGPU,
             resourceModelTFLOPsPerGPU: current.resourceModelTFLOPsPerGPU,
             computeSeconds: current.computeSeconds,
+            criticalSeconds: current.criticalSeconds,
             nvlSeconds: current.nvlSeconds,
             networkSeconds: current.networkSeconds,
             hostSeconds: current.hostSeconds,
@@ -560,6 +564,9 @@
             logicalChunks: stage.chunks.map((chunk) => chunk.index),
             stateBytes: stage.stateBytes,
             computeSeconds: stage.computeSeconds,
+            cpSeconds: stage.cpSeconds,
+            cpParts: stage.cpParts,
+            cpTraffic: stage.cpTraffic,
             nvlSeconds: stage.nvlSeconds,
             networkSeconds: stage.networkSeconds,
             offloadBytesPerMicrobatch: stage.offloadBytesPerMicrobatch,
