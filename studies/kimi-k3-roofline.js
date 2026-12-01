@@ -225,7 +225,7 @@
       )} GFLOP/token. Conventional TorchTitan metric at this configured context: ${number(
         result.conventionPerToken / 1e9,
         3
-      )} GFLOP/token; it does not follow the equal-document split control. Bars share a linear scale; small components are intentionally small.`
+      )} GFLOP/token (causal pairs within each document, no replay). Bars share a linear scale; small components are intentionally small.`
     );
   }
 

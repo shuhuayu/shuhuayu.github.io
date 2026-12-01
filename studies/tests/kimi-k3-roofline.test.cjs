@@ -35,6 +35,12 @@ test("VPP1 preserves the complete pre-VPP calculation across frozen representati
       delete result.criticalSeconds;
       for (const stage of [...result.stages, result.computeStage, result.nvlStage, result.networkStage])
         for (const key of ["cpTraffic", "cpCollectives", "cpFlops", "cpParts", "cpSeconds", "criticalSeconds"]) delete stage[key];
+      // The conventional FLOP metric now counts causal MLA pairs (TorchTitan's convention); restore the
+      // frozen non-causal value so every other term is still checked against the frozen hashes.
+      const legacy = 6 * A.activeParams + 69 * 18 * 96 * 128 * 128 + 24 * 6 * 96 * (192 + 128) * result.config.seq;
+      result.conventionPerToken = legacy;
+      result.computeModelTFLOPsPerGPU = (result.computeTokensPerSecondPerGPU * legacy) / 1e12;
+      result.resourceModelTFLOPsPerGPU = (result.resourceTokensPerSecondPerGPU * legacy) / 1e12;
       let expected = sha256;
       if (input.cp > 1) {
         // CP time now lengthens the critical path, so only the step sketch and its throughput change.
@@ -219,15 +225,16 @@ test("causal MLA counts actual equal-document pairs and separate FlashAttention 
   assert.equal(core.checkpoint, 96 * (192 + 128) * 4097);
   const packed = R.attentionWork(true, { ...x.config, segments: 4 });
   close(core.model / packed.model, 4097 / 1025);
-  assert.equal(R.calculate({ segments: 4 }).conventionPerToken, x.conventionPerToken);
+  // The conventional metric counts causal pairs per document, like the runtime work.
+  assert.equal(x.conventionPerToken - R.calculate({ segments: 4 }).conventionPerToken, 24 * (core.model - packed.model));
 });
 
-test("the fixed conventional FLOP metric reproduces the reported 4K TFLOP/s", () => {
+test("the conventional FLOP metric follows TorchTitan's causal MLA count", () => {
   const x = R.calculate();
-  assert.equal(x.conventionPerToken, 645209985600);
-  close((370 * x.conventionPerToken) / 1e12, 238.727694672);
-  close((100 * 370 * x.conventionPerToken) / 1e12 / 2500, 9.54910778688);
-  assert.ok(x.causalModelFlops / x.globalTokens < x.conventionPerToken);
+  assert.equal(x.conventionPerToken, 636152500800);
+  assert.equal(x.conventionPerToken, 6 * A.activeParams + 69 * 18 * 96 * 128 * 128 + 24 * 3 * 96 * (192 + 128) * 4097);
+  close((370 * x.conventionPerToken) / 1e12, 235.376425296);
+  close((100 * 370 * x.conventionPerToken) / 1e12 / 2500, 9.41505701184);
 });
 
 test("full checkpoint adds decoder forwards but not an extra output-head GEMM", () => {

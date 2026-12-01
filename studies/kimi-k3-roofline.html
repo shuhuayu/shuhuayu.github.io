@@ -513,7 +513,7 @@ Separate distributed model:
               </tr>
               <tr>
                 <td>Recipe roofline, model TFLOP/s/GPU</td>
-                <td id="roof-recipe-tflops">1,199.1 model TFLOP/s/GPU</td>
+                <td id="roof-recipe-tflops">1,182.3 model TFLOP/s/GPU</td>
               </tr>
             </tbody>
           </table>
@@ -646,8 +646,9 @@ Learned-matrix training work = 625.04 GFLOP / token</pre
           <summary>Model FLOPs, issued-work estimates, MFU and HFU are different quantities</summary>
           <p>
             The fixed training results below follow TorchTitan's convention: 6 &times; 104,189,515,872 + recurrent-only KDA contractions +
-            <em>non-causal</em> MLA contractions, using the configured row context. At 4K that is 645.210 GFLOP/token. The runtime sketch instead uses
-            causal pairs, learned matrices only, KDA intra-chunk work, FlashAttention replay and the selected layer recomputation. Adding the KDA
+            <em>causal</em> MLA contractions within each document (a query at position p attends to p + 1 keys). At 4K with one document per row
+            that is 636.153 GFLOP/token. The runtime sketch also counts causal pairs, but adds KDA intra-chunk work, FlashAttention replay and
+            the selected layer recomputation, and counts learned matrices only. Adding the KDA
             chunk terms to the runtime model does not retroactively change the FLOP metric used by those training logs.
           </p>
           <p>

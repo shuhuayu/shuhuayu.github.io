@@ -498,7 +498,9 @@
     const sketchSeconds = resourceSeconds + bubbleSeconds;
     const causalModelFlops = stageRanks * sum(stages, (stage) => stage.learnedModelFlops + stage.coreModelFlops);
     const issuedFlops = stageRanks * sum(stages, (stage) => stage.learnedIssuedFlops + stage.coreIssuedFlops);
-    const conventionPerToken = 6 * A.activeParams + 69 * 18 * H * K * K + 24 * 6 * H * (192 + 128) * config.seq;
+    // TorchTitan's MFU convention: causal MLA pairs within each document (a query at position p attends to
+    // p + 1 keys), recurrent-only KDA contractions, no replay or recomputation.
+    const conventionPerToken = 6 * A.activeParams + 69 * 18 * H * K * K + 24 * attentionWork(true, config).model;
     const tokensPerGPUUpdate = globalTokens / config.world;
     // Neither measured throughput nor backend-specific communication sets the compute ceiling.
     const computeTokensPerSecondPerGPU = tokensPerGPUUpdate / computeSeconds;
