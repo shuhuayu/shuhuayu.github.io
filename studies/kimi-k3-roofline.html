@@ -646,10 +646,10 @@ Learned-matrix training work = 625.04 GFLOP / token</pre
           <summary>Model FLOPs, issued-work estimates, MFU and HFU are different quantities</summary>
           <p>
             The fixed training results below follow TorchTitan's convention: 6 &times; 104,189,515,872 + recurrent-only KDA contractions +
-            <em>causal</em> MLA contractions within each document (a query at position p attends to p + 1 keys). At 4K with one document per row
-            that is 636.153 GFLOP/token. The runtime sketch also counts causal pairs, but adds KDA intra-chunk work, FlashAttention replay and
-            the selected layer recomputation, and counts learned matrices only. Adding the KDA
-            chunk terms to the runtime model does not retroactively change the FLOP metric used by those training logs.
+            <em>causal</em> MLA contractions within each document (a query at position p attends to p + 1 keys). At 4K with one document per row that
+            is 636.153 GFLOP/token. The runtime sketch also counts causal pairs, but adds KDA intra-chunk work, FlashAttention replay and the selected
+            layer recomputation, and counts learned matrices only. Adding the KDA chunk terms to the runtime model does not retroactively change the
+            FLOP metric used by those training logs.
           </p>
           <p>
             MFU = model FLOP/s divided by the chosen nominal dense hardware peak. It should not reward checkpoint recomputation. HFU includes actual
