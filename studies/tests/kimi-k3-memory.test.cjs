@@ -285,10 +285,71 @@ test("the public page loads the model before the UI and identifies estimates and
   const html = readFileSync(join(__dirname, "../kimi-k3-memory.html"), "utf8");
   const scripts = [...html.matchAll(/<script src="\.\/([^\"]+)"/g)].map((match) => match[1].split("?")[0]);
   assert.deepEqual(scripts, ["kimi-k3-accounting.js", "kimi-k3-memory-model.js", "kimi-k3-memory.js"]);
-  assert.ok(html.includes("kimi-k3-memory.js?v=memory-2"));
+  assert.ok(html.includes("kimi-k3-memory.js?v=memory-4"));
   for (const key of Object.keys(M.defaults)) assert.ok(html.includes(`id="mem-${key}"`), `missing control: ${key}`);
   for (const id of ["tensors", "activation-ledger", "parameter-ledger", "workspaces", "schedule-diagram"]) assert.ok(html.includes(`id="${id}"`));
   assert.ok(html.includes("not elapsed time"));
   assert.ok(html.toLowerCase().includes("not a fit guarantee"));
   assert.ok(!/manifold:\/\/|internalfb\.com|TIER:|\/home\/shuhuay|mast\./.test(html));
+});
+
+test("offloaded activations leave the HBM schedule but keep a two-layer staging allowance", () => {
+  const config = { ac: "custom" };
+  const marks = {};
+  for (const index of [0, 1, 3]) for (const row of M.tensorCatalog(A.layers[index], M.normalize(config)).tensors) marks[row.id] = row.save;
+  const saved = M.calculate(config, marks);
+  const offloadIds = ["kda_cat", "output_gate", "gated_o", "kda_o"];
+  for (const id of offloadIds) marks[id] = "offload";
+  const offloaded = M.calculate(config, marks);
+  const row = M.tensorCatalog(A.layers[1], M.normalize(config)).tensors.find((item) => item.id === "kda_o");
+  assert.equal(M.isSaved(row, M.normalize(config), marks), true);
+  assert.equal(M.isOffloaded(row, M.normalize(config), marks), true);
+  const layer = A.layers[offloaded.layers[0].index];
+  close(
+    M.savedForLayer(layer, M.normalize(config), marks) + M.offloadedForLayer(layer, M.normalize(config), marks),
+    M.savedForLayer(layer, M.normalize(config), Object.fromEntries(Object.entries(marks).map(([id, mark]) => [id, mark === "offload" ? true : mark])))
+  );
+  close(offloaded.offloadStaging, 2 * Math.max(...offloaded.layers.map((item) => M.offloadedForLayer(item, M.normalize(config), marks))));
+  close(offloaded.hostActivation, offloaded.stage.hostTimeline.peak);
+  const activation = (result) => result.parts.find((part) => part.key === "activation").value;
+  assert.ok(activation(offloaded) < activation(saved));
+  // Full and no-checkpoint modes never offload.
+  assert.equal(M.calculate({}).offloadStaging, 0);
+  assert.equal(M.calculate({ ac: "none" }, { kda_o: "offload" }).hostActivation, 0);
+});
+
+test("CP backends: all-gather K/V materializes full-context K/V; every backend adds its transient buffers", () => {
+  const { H, K } = A;
+  const mla = A.layers.find((layer) => layer.mla);
+  const kda = A.layers.find((layer) => !layer.mla);
+  const config = (input) => M.normalize({ seq: 65536, cp: 8, pp: 8, ep: 64, mbs: 32, ...input });
+  const T = 65536 / 8;
+  const row = (c, id) => M.tensorCatalog(mla, c).tensors.find((tensor) => tensor.id === id);
+  assert.equal(row(config({}), "mla_kvb").bytes, T * H * 256 * 2);
+  assert.equal(row(config({}), "mla_kv_gathered"), undefined);
+  assert.equal(row(config({ cpMla: "allgather-kv" }), "mla_kvb").bytes, 8 * T * H * 256 * 2);
+  assert.equal(row(config({ cpMla: "allgather-kv" }), "mla_kv_gathered").bytes, 8 * T * 576 * 2);
+  assert.equal(M.cpWorkspace(mla, config({ cp: 1, seq: 8192 })), 0);
+  assert.equal(M.cpWorkspace(mla, config({})), T * H * 576 * 2);
+  assert.equal(M.cpWorkspace(kda, config({})), 2 * 8 * H * 2 * K * K * 4);
+  assert.equal(M.cpWorkspace(kda, config({ cpKda: "ulysses" })), T * H * (2 * (4 * K + 1) + K) * 2);
+  const part = (input) => M.calculate({ ...input, seq: 65536, cp: 8, ep: 64, mbs: 32 }).parts.find((p) => p.key === "cp").value;
+  assert.ok(part({ cpMla: "allgather-kv" }) > part({}));
+  assert.throws(() => M.normalize({ seq: 1048576, cp: 64, ep: 8 }), /CP must divide 96/);
+});
+
+test("host memory is budgeted per host: every GPU on a host offloads the same peak", () => {
+  const config = { ac: "custom", stage: 0 };
+  const marks = {};
+  for (const index of [0, 1, 3]) for (const row of M.tensorCatalog(A.layers[index], M.normalize(config)).tensors) marks[row.id] = row.save;
+  for (const id of ["kda_cat", "output_gate", "gated_o"]) marks[id] = "offload";
+  const result = M.calculate(config, marks);
+  assert.ok(result.hostActivation > 0);
+  close(result.hostPerHost, 4 * result.hostActivation + 128 * M.GiB);
+  close(result.hostCapacity, 768 * M.GiB);
+  const eight = M.calculate({ ...config, gpusPerHost: 8, hostBaseline: 0 }, marks);
+  close(eight.hostPerHost, 8 * result.hostActivation);
+  // No offload: only the baseline remains.
+  close(M.calculate({}).hostPerHost, 128 * M.GiB);
+  assert.throws(() => M.calculate({ gpusPerHost: 3 }));
 });

@@ -9,11 +9,11 @@
       content="An interactive memory study of full Kimi K3 on 512 GB200 GPUs: FP32 master weights and Muon momentum, BF16 compute, FSDP, expert parallelism, pipeline microbatches, and activation checkpointing."
     />
     <title>Memory: Kimi K3 on 512 GB200s</title>
-    <link rel="stylesheet" href="./kimi-k3-memory.css?v=memory-2" />
+    <link rel="stylesheet" href="./kimi-k3-memory.css?v=memory-4" />
     <link rel="stylesheet" href="./kimi-k3-series.css" />
     <script src="./kimi-k3-accounting.js?v=memory-2" defer></script>
-    <script src="./kimi-k3-memory-model.js?v=memory-2" defer></script>
-    <script src="./kimi-k3-memory.js?v=memory-2" defer></script>
+    <script src="./kimi-k3-memory-model.js?v=memory-4" defer></script>
+    <script src="./kimi-k3-memory.js?v=memory-4" defer></script>
   </head>
   <body>
     <main class="page">
@@ -210,6 +210,19 @@ Ideal 512-way average = 60.70 GiB / GPU</pre
               <option>4</option>
               <option>8</option>
               <option>16</option>
+              <option>32</option>
+            </select></label
+          >
+          <label
+            >MLA CP backend<select id="mem-cpMla">
+              <option value="ulysses" selected>Ulysses head all-to-all</option>
+              <option value="allgather-kv">All-gather KV latent</option>
+            </select></label
+          >
+          <label
+            >KDA CP backend<select id="mem-cpKda">
+              <option value="state" selected>State summaries (Attention Gym)</option>
+              <option value="ulysses">Ulysses head all-to-all</option>
             </select></label
           >
           <label
@@ -220,6 +233,8 @@ Ideal 512-way average = 60.70 GiB / GPU</pre
               <option>16384</option>
               <option>32768</option>
               <option>65536</option>
+              <option>131072</option>
+              <option>1048576</option>
             </select></label
           >
           <label
@@ -276,6 +291,15 @@ Ideal 512-way average = 60.70 GiB / GPU</pre
               <option value="sharded">Already reduced shards (optimistic)</option>
             </select></label
           >
+          <label
+            >GPUs per host<select id="mem-gpusPerHost">
+              <option>2</option>
+              <option selected>4</option>
+              <option>8</option>
+            </select></label
+          >
+          <label>Host memory per host, GiB<input id="mem-hostMemory" type="number" min="64" max="4096" step="any" value="768" /></label>
+          <label>Host baseline per host, GiB<input id="mem-hostBaseline" type="number" min="0" max="2048" step="any" value="128" /></label>
           <label
             >Unmodeled workspace budget<select id="mem-reserve">
               <option value="0">0 GiB (omit allowance)</option>
@@ -420,7 +444,7 @@ Ideal 512-way average = 60.70 GiB / GPU</pre
             <table id="activation-ledger">
               <thead>
                 <tr>
-                  <th>Save?</th>
+                  <th>Backward</th>
                   <th>Tensor / operation</th>
                   <th>Logical shape &rarr; local dimensions</th>
                   <th>Dtype</th>
