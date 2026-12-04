@@ -341,7 +341,7 @@
         : `PP${edge.sourceRank} -> ${edge.destinationRank}`;
       const blocks = document.createElement("div");
       blocks.className = "packet-blocks";
-      blocks.setAttribute("aria-label", `One hidden stream and ${edge.blocks} residual blocks`);
+      blocks.setAttribute("aria-label", `One hidden stream and ${edge.blocks} of ${edge.stackBlocks} residual blocks`);
       for (let i = 0; i <= edge.blocks; i++) blocks.appendChild(document.createElement("span"));
       const volume = document.createElement("span");
       volume.textContent = `${bytes(edge.forwardBytes)} / forward`;
@@ -352,7 +352,9 @@
     legend.className = "note";
     legend.textContent = `Green = one hidden stream; pink = residual blocks. Each block represents [T,7168] in BF16. Backward sends the corresponding gradient packet; the per-stage ledger includes ${
       result.pipeline.estimated
-        ? "all incident chunk edges, including wraparound. Full banks are charged at every boundary; residual-cache reuse is not assumed"
+        ? result.pipeline.residualCacheReuse
+          ? "all incident chunk edges, including wraparound. With the AttnRes cache, a hop carries only the blocks the receiving rank has not already seen"
+          : "all incident chunk edges, including wraparound. The AttnRes cache is off, so every boundary carries the whole residual stack"
         : "both adjacent edges' outbound traffic"
     }.`;
     packets.appendChild(legend);
@@ -606,6 +608,7 @@
       "stage_ranks_per_nvl",
       "payload_copy_policy",
       "pp_hop_resource",
+      "attn_res_cache",
       "local_tokens",
       "global_tokens",
       "gemm_tflops",
@@ -653,6 +656,7 @@
       c.domain,
       c.copies,
       c.ppLink,
+      c.attnResCache,
       current.tokens,
       current.globalTokens,
       c.gemm,

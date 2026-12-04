@@ -86,6 +86,7 @@
     domain: 64,
     copies: "assignment",
     ppLink: "network",
+    attnResCache: "on",
     // Context-parallel backends; they matter only when CP > 1. cpLatency is a planning input: the
     // fixed cost, in microseconds, of one CP collective on the critical path.
     cpMla: "ulysses",
@@ -217,10 +218,18 @@
     });
   }
 
+  // With the AttnRes cache (TorchTitan pipeline_kimi_k3 attn_res_cache, on by default), a rank keeps the
+  // blocks its earlier chunks saw, so a hop carries only the blocks the receiving rank lacks
+  // (BlockLayoutTables.delta_to_send). Blocks are append-only, so both sets are prefixes and the
+  // delta is a count difference. Backward sends gradients for the same delta; cached blocks get
+  // their gradients relayed on the rank. Without the cache every hop carries the whole stack.
   function pipelineEdges(chunks, config, tokens) {
+    const held = new Map();
     return chunks.slice(0, -1).map((chunk, index) => {
       const next = chunks[index + 1];
-      const blocks = ppPacketBlocks(chunk.owned);
+      const stackBlocks = ppPacketBlocks(chunk.owned);
+      if (config.attnResCache === "on") held.set(chunk.rank, stackBlocks);
+      const blocks = stackBlocks - (held.get(next.rank) || 0);
       const forwardBytes = tokens * D * 2 * (1 + blocks);
       return {
         sourceChunk: chunk.index,
@@ -229,6 +238,7 @@
         destinationRank: next.rank,
         remote: chunk.rank !== next.rank,
         blocks,
+        stackBlocks,
         forwardBytes,
         bytesPerDirection: config.mbs * forwardBytes,
       };
@@ -308,6 +318,7 @@
       routingMap: ["none", "hybridep"],
       copies: ["assignment", "rank"],
       ppLink: ["network", "nvlink"],
+      attnResCache: ["on", "off"],
       ...cpModes,
     }))
       if (!values.includes(config[key])) throw new RangeError(`Unknown ${key} policy.`);
@@ -390,7 +401,7 @@
         const packetUnits = (rank > 0 ? 1 + before : 0) + (rank < config.pp - 1 ? 1 + after : 0);
         ppBytes = config.mbs * tokens * D * 2 * packetUnits;
       } else {
-        // Charge forward at the source and a matching full-gradient packet at the destination; no residual-cache reuse.
+        // Charge forward at the source and a matching gradient packet at the destination.
         ppBytes = sum(
           ppEdges.filter((edge) => edge.remote && (edge.sourceRank === rank || edge.destinationRank === rank)),
           (edge) => edge.bytesPerDirection
@@ -520,8 +531,8 @@
         schedule: config.vp === 1 ? "ordinary-1f1b" : "interleaved-1f1b",
         placement: config.vp === 1 ? "legacy-contiguous" : "automatic-loop",
         bubbleFormula: config.vp === 1 ? "(PP - 1) / M" : "(PP - 1) / (M * VPP)",
-        payloadPolicy: "full-hidden-and-residual-banks",
-        residualCacheReuse: false,
+        payloadPolicy: config.vp > 1 && config.attnResCache === "on" ? "hidden-and-missing-residual-blocks" : "full-hidden-and-residual-banks",
+        residualCacheReuse: config.vp > 1 && config.attnResCache === "on",
       },
       hardware: {
         profile: config.hardware,

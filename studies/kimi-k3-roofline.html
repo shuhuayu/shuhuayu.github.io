@@ -419,6 +419,12 @@ Separate distributed model:
               <option value="nvlink">NVLink</option>
             </select></label
           >
+          <label
+            >AttnRes cache across VPP hops<select id="roof-attnResCache" aria-describedby="roof-vpp-note">
+              <option value="on" selected>On / send only blocks the receiver lacks</option>
+              <option value="off">Off / send the whole stack every hop</option>
+            </select></label
+          >
           <label>BF16 SOL rate, TFLOP/s<input id="roof-gemm" type="number" min="100" max="2500" step="any" value="1800" /></label>
           <label>MXFP8 SOL rate, TFLOP/s<input id="roof-fp8Gemm" type="number" min="100" max="5000" step="any" value="3600" /></label>
           <label>HBM ceiling, TB/s<input id="roof-hbm" type="number" min="0.5" max="8" step="any" value="8" /></label>
@@ -442,8 +448,10 @@ Separate distributed model:
         </p>
         <p id="roof-vpp-note" class="note">
           VPP &gt; 1 is an estimate, not a schedule simulation. Layers are split into PP &times; VPP chunks, assigned round-robin to physical ranks.
-          The nominal bubble assumes balanced virtual chunks. Every inter-rank chunk edge carries full hidden/residual packets forward and matching
-          gradients backward; cache reuse and communication startup are omitted. VPP does not divide resident parameters or establish memory fit.
+          The nominal bubble assumes balanced virtual chunks. Every inter-rank chunk edge carries the hidden stream forward and its gradient backward.
+          With the AttnRes cache on (TorchTitan's default), a rank keeps the residual blocks its earlier chunks saw, so a hop carries only the blocks
+          the receiving rank lacks; off, every hop carries the whole stack. Communication startup is omitted. VPP does not divide resident parameters
+          or establish memory fit.
         </p>
         <p id="roof-selective-note" class="note">
           Selective regions: each region is recomputed in backward, kept in HBM, or offloaded to host memory until backward. Saving or offloading a
@@ -839,9 +847,12 @@ Payload bytes = exchanges * local_tokens * latent_width * 2 * remote_copies</pre
         <p>
           Interleaving with multiple virtual stages can shrink a stage's gathered working set, revisit a rank with a populated residual cache, and
           offer different scheduling opportunities. It also adds stage boundaries and communication, including last-rank-to-first-rank wraparound.
-          This estimate conservatively sends every residual bank at each boundary, even on revisits. A residual-cache-aware implementation can move
-          fewer bytes; the estimated PP budget is not a claim about its exact traffic. VPP1 continues to use the original contiguous split and byte
-          arithmetic. Both modes require separate validation of live activations, gathered chunks, graph pools and memory capacity.
+          TorchTitan's Kimi K3 pipeline caches residual blocks per rank and microbatch by default (<code>attn_res_cache</code>). AttnRes history is
+          append-only, so when a microbatch revisits a rank, that rank already holds every block it saw on its earlier chunk. The hop then carries the
+          hidden stream plus only the blocks produced since, and backward sends gradients for the same blocks while the cached blocks' gradients are
+          relayed on the rank. The cache option above turns this off to charge the whole stack at every boundary. With VPP1 every receiving rank is
+          visited for the first time, so the cache changes nothing and the original contiguous split and byte arithmetic apply. Both modes require
+          separate validation of live activations, gathered chunks, graph pools and memory capacity.
         </p>
         <aside class="callout">
           <strong>The schedule and the implementation are different questions.</strong> 1F1B can overlap an independent microbatch's communication and
