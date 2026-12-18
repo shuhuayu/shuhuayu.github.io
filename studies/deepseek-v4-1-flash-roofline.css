@@ -1,0 +1,169 @@
+.flash-study [hidden] {
+  display: none;
+}
+.flash-levels > div {
+  border-top: 2px solid var(--encoder);
+  padding-top: 16px;
+}
+.flash-levels > div + div {
+  border-color: var(--decoder);
+}
+.flash-levels > div + div .label,
+.flash-estimate {
+  color: var(--decoder);
+}
+.flash-estimate {
+  display: block;
+}
+.flash-achieved {
+  color: var(--moe);
+  font-weight: 650;
+}
+#flash-experiment {
+  background: var(--paper);
+  border-radius: 8px;
+  margin: 16px 0;
+  padding: 16px 20px;
+  font-size: 14px;
+}
+#flash-experiment h3 {
+  margin: 0;
+}
+#flash-experiment label {
+  font-size: 13px;
+  font-weight: 650;
+}
+#flash-latency {
+  display: block;
+  width: 100%;
+  margin: 12px 0 16px;
+  accent-color: var(--encoder);
+}
+#flash-race-result {
+  margin-bottom: 0;
+}
+.flash-levels h3 {
+  margin: 6px 0;
+}
+.flash-levels p,
+.flash-method,
+#harness details p {
+  font-size: 14px;
+}
+#calibration {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin: 18px 0;
+}
+#calibration .flash-presets {
+  margin: 0;
+}
+#calibration .flash-presets a {
+  font-size: 13px;
+}
+#calibration button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+#flash-profile-status,
+#flash-event-detail,
+#flash-comparison,
+.flash-impact,
+#harness {
+  overflow-wrap: anywhere;
+}
+#flash-error:empty,
+#flash-comparison:empty {
+  display: none;
+}
+#flash-edit-form .flash-fields:first-child {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+}
+#flash-editor .flash-fields button {
+  height: auto;
+  min-height: 40px;
+  white-space: normal;
+}
+.flash-impact {
+  display: grid;
+  grid-template-columns: 190px minmax(10px, 1fr) 130px 90px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  gap: 12px;
+  align-items: center;
+  margin: 6px 0;
+}
+.flash-impact b,
+.flash-impact span:last-child {
+  text-align: right;
+}
+.flash-delta {
+  position: relative;
+  background: var(--paper-deep);
+  height: 12px;
+  border-radius: 2px;
+}
+.flash-delta::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  bottom: -2px;
+  border-left: 1px solid var(--line-strong);
+}
+.flash-delta i {
+  position: absolute;
+  height: 100%;
+  border-radius: 2px;
+}
+.flash-method {
+  padding-left: 20px;
+}
+.flash-method li {
+  margin: 12px 0;
+}
+.flash-code {
+  background: var(--paper-deep);
+  padding: 16px;
+  font-size: 13px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 740px) {
+  #flash-edit-form .flash-fields:first-child {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .flash-impact {
+    grid-template-columns: minmax(60px, 1fr) 85px 60px;
+    gap: 6px;
+    font-size: 12px;
+    margin-bottom: 12px;
+  }
+  .flash-delta {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  #flash-time-column {
+    white-space: normal;
+  }
+  .flash-results td:nth-child(6) {
+    white-space: normal;
+  }
+}
+@media (max-width: 475px) {
+  .flash-results td:nth-child(6) {
+    font-size: 11px;
+  }
+  #flash-time-column {
+    font-size: 10px;
+  }
+  #flash-editor .flash-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media print {
+  #flash-profile-controls {
+    display: none;
+  }
+}

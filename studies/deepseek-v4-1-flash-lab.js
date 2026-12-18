@@ -3,8 +3,7 @@
   const shapes = window.DeepSeekV41Shapes;
   const $ = (id) => document.getElementById("flash-" + id);
   const isMemory = Boolean($("ranks"));
-  const sibling = isMemory ? "roofline" : "memory";
-  const recipeLinks = document.querySelectorAll(`a[href^="./deepseek-v4-1-flash-${sibling}.html"]`);
+  const roof = window.DeepSeekV41Roofline;
   const form = $("config");
   const fields = form.elements;
   const number = (x, digits = 0) => x.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -32,6 +31,7 @@
     "Engram vectors",
     "FSDP overhead",
     "Exposed host copies",
+    "Other layer work",
     "Engram ID requests",
     "Pipeline idle",
     "Exposed hops",
@@ -39,6 +39,7 @@
     "AdamW traffic",
   ];
   const presets = {
+    reference: { world: 64, context: 4096, docs: 1, batch: 262144, ep: 64, policy: "replay", domain: 64, overlap: "ideal" },
     small: { world: 32, context: 4096, docs: 1, batch: 2 ** 22 },
     packed: { world: 64, context: 4096, docs: 4, batch: 2 ** 22 },
     scale: { world: 512, context: 8192, docs: 1, batch: 2 ** 25 },
@@ -59,6 +60,7 @@
         ${name === "capacity" ? 'max="288"' : ""} step="any" value="${training.defaults[name]}" required /></label>`;
     form.innerHTML = `<div class="flash-presets" role="group" aria-label="Training scenarios">
       <button type="button" data-flash-case="small">32 GPUs · state alone</button>
+      <button type="button" data-flash-case="reference">64 GPUs · 4K per rank</button>
       <button type="button" data-flash-case="packed">Four packed 4K docs</button>
       <button type="button" data-flash-case="scale">512 GPUs · 8K</button>
       <button type="button" data-flash-case="long">512 GPUs · 64K</button>
@@ -91,15 +93,8 @@
     </details>`;
   }
 
-  // Carry only the non-default settings between Memory and Roofline.
   function linkRecipe() {
-    const params = new URLSearchParams();
-    for (const [name, value] of Object.entries(study.config)) {
-      if (value !== training.defaults[name]) params.set(name, value);
-    }
-    if (selected !== study.candidates[0]) params.set("layout", key(selected));
-    const search = params.toString();
-    for (const link of recipeLinks) link.search = search;
+    const search = window.DeepSeekV41Series.linkRecipe(study.config, selected === study.candidates[0] ? null : key(selected));
     if (location.protocol === "https:" || location.protocol === "http:") {
       const url = new URL(location.href);
       url.search = search;
@@ -134,22 +129,26 @@
   }
 
   function renderRanking() {
-    const { config: c, candidates } = study;
+    const { config: c } = study;
+    const candidates = isMemory ? study.candidates : roof.ordered();
+    const calibrating = !isMemory && roof.mode !== "analytical";
     const top = candidates[0];
     const eligible = candidates.filter((x) => x.fits);
     $("sizing").textContent = `${number(c.batch)} tokens per update · ${number(top.tokens)} tokens per local microbatch · ${gib(
       (16 * shapes.totalParams) / c.world
     )} average FP32 state · ${c.capacity} GiB usable per GPU. Text only, TP1, CP1. Each GPU keeps a ${c.reserve} GiB reserve.`;
     const margin = eligible.length > 1 ? (eligible[1].seconds / top.seconds - 1) * 100 : 0;
-    const summary = isMemory
-      ? `${layout(top)} leaves ${gib(
-          c.capacity * 2 ** 30 - top.peak.bytes
-        )} free on its fullest GPU after the reserve. Select a layout to see what each rank holds.`
-      : `${layout(top)} has the shortest modeled update at ${sec(top.seconds)}. ${
-          eligible.length > 1
-            ? `${layout(eligible[1])} takes ${number(margin, 1)}% longer. Compare them on hardware before choosing.`
-            : "Test its memory headroom with a real batch."
-        }`;
+    const summary = calibrating
+      ? roof.verdict()
+      : isMemory
+        ? `${layout(top)} leaves ${gib(
+            c.capacity * 2 ** 30 - top.peak.bytes
+          )} free on its fullest GPU after the reserve. Select a layout to see what each rank holds.`
+        : `${layout(top)} has the shortest modeled update at ${sec(top.seconds)}. ${
+            eligible.length > 1
+              ? `${layout(eligible[1])} takes ${number(margin, 1)}% longer. Compare them on hardware before choosing.`
+              : "Test its memory headroom with a real batch."
+          }`;
     $("verdict").innerHTML = top.fits
       ? `<strong>${eligible.length} of ${candidates.length} layouts within budget.</strong> ${summary}`
       : `<strong>No layout clears both budgets.</strong> ${gib(top.peak.bytes)} is the smallest device estimate. ${
@@ -165,7 +164,11 @@
       <td>${x.dp} / ${x.ep}</td><td>${x.mbs}</td><td>${policies[x.policy]}</td>
       <td><div class="flash-budget"><span class="flash-track"><i style="width:${(100 * x.peak.bytes) / max}%"></i>
       <em style="left:${(100 * c.capacity * 2 ** 30) / max}%"></em></span>${gib(x.peak.bytes)}</div></td>
-      <td>${status(x)}</td><td>${isMemory ? gib(x.hostPeak) : x.fits ? number(x.throughput) : "&mdash;"}</td></tr>`
+      ${
+        calibrating && x.fits
+          ? roof.cells(x)
+          : `<td>${status(x)}</td><td>${isMemory ? gib(x.hostPeak) : x.fits ? number(x.throughput) : "&mdash;"}</td>`
+      }</tr>`
       )
       .join("");
     if (!isMemory)
@@ -185,6 +188,7 @@
     $("rank-note").textContent = `Rank ${rank.rank} holds ${ranges.join(" and ")} unfinished forwards at its saved-memory peak. Its budget is ${gib(
       rank.bytes
     )} on device and ${gib(rank.host)} on the host. Each bar uses the largest category as its scale.`;
+    window.DeepSeekV41Memory.render(selected, study.config, rank);
   }
 
   function renderMemory(x, c) {
@@ -231,18 +235,41 @@
     renderRank();
   }
 
-  function renderCost(x, c) {
+  function renderCost(baseline, c) {
+    const calibrated = roof.row(baseline).calibrated;
+    const x = roof.mode !== "analytical" && calibrated ? calibrated : baseline;
+    const missing = roof.mode === "calibrated" && !calibrated;
+    const label = x === baseline ? "Analytical" : "Calibrated";
+    $("breakdown").hidden = missing;
+    $("breakdown-title").textContent = label + " time by component";
+    $("sensitivity").hidden = roof.mode === "calibrated";
     $("time-title").textContent = `${layout(x)} · ${c.world} GB300s`;
     $("shape").textContent = `${number(c.batch)} tokens per update · ${x.dp} DP × ${x.pp} PP · EP${x.ep} × expert FSDP${x.expertFsdp} · ${
       x.mbs
     } microbatch${x.mbs === 1 ? "" : "es"} of ${c.docs} × ${number(c.context)} tokens · ${policies[x.policy]}.`;
     const rate = x.throughput;
-    $("metrics").innerHTML = metrics([
-      [status(x), x.fits ? "Modeled update" : "Outside budget"],
-      [x.fits ? number(rate) : "—", "Tokens/s/GPU"],
-      [x.fits ? number((rate * study.work.conventional) / 1e12, 1) : "—", "Model TFLOP/s/GPU"],
-      [gib(x.peak.bytes), "Largest GPU budget"],
-    ]);
+    $("metrics").innerHTML = metrics(
+      roof.mode === "both" && x.fits
+        ? [
+            [sec(baseline.seconds), "Analytical update"],
+            [calibrated ? sec(x.seconds) : "—", "Calibrated update"],
+            [number(baseline.throughput), "Analytical tokens/s/GPU"],
+            [calibrated ? number(rate) : "—", "Calibrated tokens/s/GPU"],
+          ]
+        : missing
+          ? [
+              ["—", "Calibrated update"],
+              ["—", "Tokens/s/GPU"],
+              [gib(x.peak.bytes), "Largest GPU budget"],
+              [gib(x.hostPeak), "Largest host budget"],
+            ]
+          : [
+              [status(x), x.fits ? label + " update" : "Outside budget"],
+              [x.fits ? number(rate) : "—", "Tokens/s/GPU"],
+              [x.fits ? number((rate * study.work.conventional) / 1e12, 1) : "—", "Model TFLOP/s/GPU"],
+              [gib(x.peak.bytes), "Largest GPU budget"],
+            ]
+    );
     $("time-bars").innerHTML = bars(Object.values(x.times), time, sec);
     const s = x.slow;
     const wait = x.times.bubbles + x.times.hops;
@@ -289,6 +316,40 @@
               .join("")}</div>`
         )
         .join("");
+  }
+
+  function renderExperiment() {
+    const [first, second] = study.candidates;
+    const show = second.fits && roof.mode !== "calibrated";
+    $("experiment").hidden = !show;
+    if (!show) return;
+    const delta = $("latency").valueAsNumber;
+    $("latency-value").textContent = delta + " µs";
+    const solo = first.epBytes / (study.config.nvlink * 1e3);
+    const count = shapes.layers.length * first.mbs * first.exchanges;
+    const threshold =
+      first.pp === 1 && first.ep !== second.ep
+        ? `Across ${number(count)} exchanges, an extra ${number((1e6 * (second.seconds - first.seconds)) / count, 1)} µs each would erase its lead.`
+        : "";
+    $("experiment-note").textContent = `The analytical leader uses EP${first.ep} at ${number(
+      solo,
+      1
+    )} µs per exchange. ${threshold} The slider changes only EP${
+      first.ep
+    } exchanges in this comparison. The ranking and timing profile stay unchanged.`;
+    const pair = [first, second].map((x) => {
+      if (x.ep !== first.ep || !delta) return x;
+      return training.evaluateRecipe({ ...study.config, pp: x.pp, vp: x.vp, policy: x.policy }, (family, name, cost) =>
+        family === "communication" && name.startsWith("EP") ? cost + delta / 1e6 : cost
+      );
+    });
+    $("race").innerHTML = bars(
+      pair.map((x) => x.seconds),
+      pair.map((x) => layout(x) + " · EP" + x.ep),
+      sec
+    );
+    const gap = pair[1].seconds - pair[0].seconds;
+    $("race-result").textContent = `${layout(gap >= 0 ? first : second)} leads this pair by ${sec(Math.abs(gap))}.`;
   }
 
   function renderPacket() {
@@ -338,9 +399,13 @@
     const points = projections.map((g) => training.gemm(g, selected.tokens, selected.ep, c));
     const index = Number($("gemm").value);
     const chosen = points[index];
+    const measured = roof.forward(chosen);
+    const achieved = measured ? (2 * chosen.m * chosen.k * chosen.n * chosen.groups) / (measured * 1e6) : 0;
+    const ceiling = Math.max(c.bf16, achieved);
     const ridge = c.bf16 / c.hbm;
     const x = (intensity) => 56 + (Math.log2(intensity) - 4) * 48;
-    const y = (intensity) => 218 - 184 * Math.min(1, intensity / ridge);
+    const atRate = (rate) => 218 - (184 * rate) / ceiling;
+    const y = (intensity) => atRate(Math.min(c.bf16, intensity * c.hbm));
     const ridgeX = Math.max(56, Math.min(488, x(ridge)));
     const pointsSvg = points.map(
       (p, i) =>
@@ -357,7 +422,7 @@
         .map(
           (f) =>
             `<path stroke="var(--line)" d="M56 ${218 - f * 184}H488"/><text text-anchor="end" x="48" y="${222 - f * 184}">${number(
-              c.bf16 * f
+              ceiling * f
             )}</text>`
         )
         .join("")}
@@ -367,7 +432,16 @@
       <path d="${Array.from({ length: 217 }, (_, i) => `${i ? "L" : "M"}${56 + 2 * i} ${y(2 ** (4 + i / 24))}`).join(
         " "
       )}" fill="none" stroke="var(--encoder)" stroke-width="2.5"/>
-      ${pointsSvg.join("")}</svg>`;
+      ${pointsSvg.join("")}
+      ${
+        measured
+          ? `<path d="M${x(chosen.intensity)} ${y(chosen.intensity)}V${atRate(achieved)}" stroke="var(--moe)" stroke-dasharray="3 3"/>
+        <circle cx="${x(chosen.intensity)}" cy="${atRate(achieved)}" r="5" stroke="var(--card)" fill="var(--moe)"><title>Measured · ${number(
+          achieved,
+          1
+        )} TFLOP/s</title></circle>`
+          : ""
+      }</svg>`;
     $("gemm-detail").innerHTML = `<span class="label">${chosen.name}</span>
       <strong>${chosen.bandwidth ? "HBM" : "Compute"} limited</strong>
       <p>${chosen.groups} × [${number(chosen.m)}, ${chosen.k}] × [${chosen.k}, ${chosen.n}]</p>
@@ -375,6 +449,14 @@
         chosen.forward * 1e6,
         1
       )} µs under these assumptions.</p>
+      ${
+        measured
+          ? `<p class="flash-achieved">Measured · ${number(measured, 2)} µs · ${number(achieved, 1)} TFLOP/s.
+        ${achieved > Math.min(c.bf16, chosen.intensity * c.hbm) ? "Above the modeled ceiling. Check rates, cache reuse and timing units." : ""}</p>`
+          : roof.mode !== "analytical"
+            ? "<p>No forward timing for this projection.</p>"
+            : ""
+      }
       <small>One point per BF16 projection in L3. Equal shapes can overlap.</small>`;
   }
 
@@ -388,7 +470,9 @@
     }
     if (isMemory) return renderMemory(x, study.config);
     $("layout").value = key(x);
+    roof.render(x);
     renderCost(x, study.config);
+    renderExperiment();
     renderPlot();
     renderPacket();
   }
@@ -401,7 +485,7 @@
     const notices = [];
     for (const [name, allowed] of [
       ["docs", (v) => v * Number(fields.context.value) <= 65536],
-      ["batch", (v) => v >= Number(fields.context.value) * Number(fields.docs.value) * Number(fields.world.value)],
+      ["batch", (v) => v % (Number(fields.context.value) * Number(fields.docs.value) * Number(fields.world.value)) === 0],
     ]) {
       const select = fields[name];
       for (const option of select.options) option.disabled = !allowed(Number(option.value));
@@ -410,7 +494,7 @@
         notices.push(
           name === "docs"
             ? "Reduced packing to one document to stay within 65,536 local tokens."
-            : `Raised the update to ${number(Number(select.value))} tokens so every layout has a full microbatch per DP rank.`
+            : `Adjusted the update to ${number(Number(select.value))} tokens so every layout has whole microbatches per DP rank.`
         );
       }
     }
@@ -418,17 +502,18 @@
     const c = Object.fromEntries(Array.from(new FormData(form), ([k, v]) => [k, typeof training.defaults[k] === "number" ? Number(v) : v]));
     for (const [id, name] of Object.entries(mirrors)) $(id).value = fields[name].value;
     study = training.compare(c);
+    if (!isMemory) roof.load(study);
     renderRanking();
     const top = study.candidates[0];
-    inspect(study.candidates.find((x) => key(x) === layoutKey) || top);
+    inspect(study.candidates.find((x) => key(x) === layoutKey) || (isMemory ? top : roof.ordered()[0]));
     if (isMemory) return;
     const scenario = c.overlap === "ideal" ? "stress" : "ideal";
     const other = training.compare({ ...c, overlap: scenario }).candidates[0];
     const mode = { ideal: "ideal overlap", stress: "contention", serial: "serialized collectives" };
     $("sensitivity").textContent = top.fits
-      ? `With ${mode[c.overlap]}, ${layout(top)} leads at ${sec(top.seconds)}. With ${mode[scenario]}, ${layout(other)} leads at ${sec(
-          other.seconds
-        )}. ${
+      ? `Analytical sensitivity. With ${mode[c.overlap]}, ${layout(top)} leads at ${sec(top.seconds)}. With ${mode[scenario]}, ${layout(
+          other
+        )} leads at ${sec(other.seconds)}. ${
           key(other) !== key(top)
             ? "Changing overlap alone reverses the order. Measure the collectives alongside the real kernels."
             : "The first choice stays the same in this comparison."
@@ -437,11 +522,11 @@
   }
 
   recipeControls();
-  const params = new URLSearchParams(location.search);
-  for (const name of Object.keys(training.defaults)) {
-    if (!params.has(name)) continue;
+  const initial = window.DeepSeekV41Series.recipe();
+  for (const [name, value] of Object.entries(initial.config)) {
     const field = fields[name];
-    field.value = params.get(name);
+    if (name === "batch" && !Array.from(field.options).some((o) => Number(o.value) === value)) field.add(new Option(number(value), value));
+    field.value = value;
     if (!field.value || !field.validity.valid) field.value = training.defaults[name];
   }
   for (const [id, name] of Object.entries(mirrors)) {
@@ -458,12 +543,14 @@
   });
   $("reset").addEventListener("click", () => {
     form.reset();
+    if (!isMemory) $("latency").value = 0;
     update();
   });
   for (const b of document.querySelectorAll("[data-flash-case]")) {
     b.addEventListener("click", () => {
       for (const [name, value] of Object.entries(presets[b.dataset.flashCase])) fields[name].value = value;
-      update();
+      if (!isMemory) $("latency").value = 0;
+      update(b.dataset.flashCase === "reference" ? "1-1" : undefined);
     });
   }
   $("ranking").addEventListener("click", (e) => {
@@ -471,7 +558,7 @@
     if (b) inspect(study.candidates.find((x) => key(x) === b.dataset.layout));
   });
   if (isMemory) {
-    update(params.get("layout"));
+    update(initial.layout);
     $("ranks").addEventListener("click", (e) => {
       const b = e.target.closest("[data-rank]");
       if (b) {
@@ -483,8 +570,9 @@
     return;
   }
   $("layout").addEventListener("change", () => inspect(study.candidates.find((x) => key(x) === $("layout").value)));
-  $("best").addEventListener("click", () => inspect(study.candidates[0]));
+  $("best").addEventListener("click", () => inspect(roof.ordered()[0]));
   $("cut").addEventListener("input", renderPacket);
+  $("latency").addEventListener("input", renderExperiment);
   $("hops").addEventListener("click", (e) => {
     if (e.target.dataset.cut) {
       $("cut").value = e.target.dataset.cut;
@@ -500,18 +588,21 @@
   $("gemm").addEventListener("change", renderPlot);
   $("export").addEventListener("click", () => {
     const exportData = {
-      scope: "Analytic text training scenarios. Excludes ViT and DSpark. Timings in seconds, storage in bytes, work in FLOP/token.",
+      scope:
+        "Text training only. Analytical candidates and memory-filtered recipe ranks. Timings in seconds except profile entries, storage in bytes, work in FLOP/token.",
       source: "https://shuhuayu.github.io/studies/deepseek-v4-1-flash-roofline.html",
       torchTitan: "a74a9d54262669c7b48aa05260a4d1b423721b9b",
       inspected: key(selected),
       ...study,
+      ...roof.exportData(),
     };
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" }));
-    link.download = "deepseek-v41-flash-" + study.config.world + "-gb300.json";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    roof.download(exportData, "deepseek-v41-flash-" + study.config.world + "-gb300");
+  });
+  roof.init(() => {
+    roof.load(study);
+    renderRanking();
+    inspect(selected);
   });
   renderScan();
-  update(params.get("layout"));
+  update(initial.layout);
 })();

@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { layers, totalParams, logicalParams } = require("../deepseek-v4-1-flash-shapes.js");
-const { simulate } = require("../deepseek-v4-1-flash-schedule.js");
+const { simulate, trace } = require("../deepseek-v4-1-flash-schedule.js");
 const { compare, work, attention, packet, lookup, overlap, gemm, defaults } = require("../deepseek-v4-1-flash-training.js");
 
 test("the text backbone stores all experts and pads each Engram table separately", () => {
@@ -170,4 +170,43 @@ test("interleaved 1F1B weights each in-flight chunk by its own saved bytes", () 
   ]);
   assert.deepEqual(run.peaks, [13, 7]);
   assert.throws(() => simulate(chunks, 2, 5), RangeError);
+});
+
+test("an interleaved trace waits for each hop and drains every microbatch's saved activations", () => {
+  const chunks = [3, 1, 2, 5].map((saved, i) => ({
+    forward: 1,
+    backward: 2,
+    sendForward: [3, 4, 5, 0][i],
+    sendBackward: [8, 7, 6, 0][i],
+    saved,
+  }));
+  const { events, ...totals } = trace(chunks, 2, 4);
+  assert.deepEqual(totals, simulate(chunks, 2, 4));
+  assert.equal(events.length, 32);
+  for (let mb = 0; mb < 4; mb++) {
+    const path = events.filter((e) => e.microbatch === mb);
+    assert.deepEqual(
+      path.map((e) => e.chunk),
+      [0, 1, 2, 3, 3, 2, 1, 0]
+    );
+    const hops = [3, 4, 5, 0, 6, 7, 8];
+    for (let i = 0; i < path.length; i++) {
+      assert.equal(path[i].backward, i >= 4);
+      if (i) assert.ok(path[i].start >= path[i - 1].end + hops[i - 1]);
+    }
+  }
+  const saved = [0, 0];
+  const peaks = [0, 0];
+  let start = 0;
+  for (const e of events) {
+    assert.ok(e.start >= start);
+    start = e.start;
+    assert.equal(e.rank, e.chunk % 2);
+    saved[e.rank] += (e.backward ? -1 : 1) * chunks[e.chunk].saved;
+    assert.equal(e.saved, saved[e.rank]);
+    peaks[e.rank] = Math.max(peaks[e.rank], e.saved);
+  }
+  assert.deepEqual(peaks, totals.peaks);
+  assert.deepEqual(saved, [0, 0]);
+  assert.equal(events.at(-1).end, totals.seconds);
 });

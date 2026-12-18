@@ -10,11 +10,15 @@
     <meta name="robots" content="noindex, follow" />
     <title>DeepSeek V4.1 Flash, one token at a time</title>
     <link rel="canonical" href="https://shuhuayu.github.io/studies/deepseek-v4-1-flash.html" />
-    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=series-1" />
+    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=levels-1" />
     <link rel="stylesheet" href="./kimi-k3-series.css" />
-    <script src="./deepseek-v4-1-flash-series.js" defer></script>
+    <script src="./deepseek-v4-1-flash-series.js?v=levels-1" defer></script>
     <script src="./deepseek-v4-1-flash-model.js?v=20261102" defer></script>
     <script src="./deepseek-v4-1-flash.js?v=series-1" defer></script>
+    <script src="./deepseek-v4-1-flash-shapes.js" defer></script>
+    <script src="./deepseek-v4-1-flash-schedule.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-training.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-architecture.js?v=levels-1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to the study</a>
@@ -39,12 +43,14 @@
         </p>
         <p class="disclosure">
           Based on the <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/DeepSeek_V41_Tech_Report.pdf">technical report</a>,
-          <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash">model card</a>, and released configuration and inference code. Shapes are
-          logical before parallelism. This page numbers layers 1&ndash;40. The release uses indices 0&ndash;39.
+          <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash">model card</a>, and released configuration and inference code. The diagrams
+          show logical shapes. The <a href="#training-shapes">training example</a> shows one GPU's share. This page numbers layers 1&ndash;40. The
+          release uses indices 0&ndash;39.
         </p>
         <nav class="study-links" aria-label="Jump to a section">
           <a href="#motivation">Start here</a>
           <a href="#anatomy">Layer map</a>
+          <a href="#training-shapes">One GPU</a>
           <a href="#computation">One block</a>
           <a href="#csa2">CSA2</a>
           <a href="#ced">Causal encoder-decoder</a>
@@ -188,7 +194,10 @@
               <div><strong>Global KV: layer 21</strong><span>Derived from encoder output H20</span></div>
               <div><strong>Top-K indices: layer 29</strong><span>Own main query and local KV</span></div>
             </div>
-            <p class="note">Click a layer to highlight its KV and index producers and update the computation diagram below.</p>
+            <p class="note">
+              Choose a layer to highlight its KV and index producers and update the
+              <a href="#training-shapes">per-GPU costs</a> and <a href="#computation">block diagram</a>.
+            </p>
           </div>
           <figure class="attention-range card" aria-labelledby="attention-range-title" aria-describedby="attention-range-caption">
             <figcaption>
@@ -264,6 +273,51 @@
                 layers.
               </p>
             </article>
+          </div>
+        </section>
+
+        <section id="training-shapes" class="flash-study">
+          <div class="eyebrow">Inside a training recipe</div>
+          <h2>What runs on one GPU?</h2>
+          <p class="section-lede">
+            Each training token visits all 40 layers. Compare L2, which stores an
+            <a href="./deepseek-v4-1-flash-memory.html#engram-traffic">Engram table</a>, with L3, which computes global attention. Then compare L29
+            and L30 to see how much work L30 saves by reusing L29's selection.
+          </p>
+          <noscript>Enable JavaScript to inspect local projections, memory and communication for a training recipe.</noscript>
+          <div class="flash-lab card" id="local-inspector" hidden>
+            <div class="flash-heading">
+              <label
+                >Inspect
+                <select id="local-layer"></select
+              ></label>
+              <label
+                >Projection
+                <select id="local-projection"></select
+              ></label>
+              <a href="./deepseek-v4-1-flash-memory.html#recipes">Change the recipe in Memory &rarr;</a>
+            </div>
+            <p class="note" id="local-recipe"></p>
+            <div aria-live="polite">
+              <div class="flash-math" id="local-shape"></div>
+              <p class="note" id="local-intensity"></p>
+              <h3 id="local-title"></h3>
+              <div class="flash-metrics">
+                <div><strong id="local-state"></strong><span>Persistent state</span></div>
+                <div><strong id="local-matrix"></strong><span>All projections</span></div>
+                <div><strong id="local-attention"></strong><span>Attention and search</span></div>
+                <div><strong id="local-expert"></strong><span>Sent to expert peers</span></div>
+              </div>
+              <p class="note" id="local-traffic"></p>
+            </div>
+            <p class="note">
+              <a href="./deepseek-v4-1-flash-memory.html#ranks">Memory</a> adds every layer on the rank, live activations and temporary buffers.
+              <a href="./deepseek-v4-1-flash-roofline.html#recipes">Roofline</a> ranks the recipes that fit by estimated
+              <a href="./deepseek-v4-1-flash-roofline.html#update">update time</a>. Inspect
+              <a href="./deepseek-v4-1-flash-roofline.html#gemms">matrix multiplies</a>,
+              <a href="./deepseek-v4-1-flash-roofline.html#attention-cost">attention</a> and
+              <a href="./deepseek-v4-1-flash-roofline.html#pipeline">pipeline transfers</a> to see where the time goes.
+            </p>
           </div>
         </section>
 
@@ -2028,6 +2082,11 @@ output = w2(hidden.to(input_dtype))</code></pre>
                 >row lookup</a
               >
               specifies the fixed request slots.
+            </li>
+            <li>
+              The <a href="#training-shapes">per-GPU example</a> shares its <a href="./deepseek-v4-1-flash-shapes.js">projection shapes</a> and
+              <a href="./deepseek-v4-1-flash-training.js">cost model</a> with Memory and Roofline. The layer FLOPs count matrix contractions including
+              replay. They exclude elementwise work and the output head. The state includes padding for Engram row shards.
             </li>
             <li>
               <a href="./kimi-k3.html">The Kimi K3 architecture study</a> supplies this page's presentation style. The logical kernel-diagram format

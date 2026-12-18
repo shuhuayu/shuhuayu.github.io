@@ -2,7 +2,7 @@
   // A microbatch visits chunks in order, then in reverse for backward. Each
   // action waits for both the previous visit and the previous local action.
   // Transfers start as soon as their producer finishes and can overlap freely.
-  function simulate(chunks, pp, mbs) {
+  function simulate(chunks, pp, mbs, events = null) {
     const vp = chunks.length / pp;
     const perRound = mbs / Math.max(1, Math.floor(mbs / pp));
     if (!Number.isInteger(pp) || pp < 1 || ![1, 2].includes(vp) || !Number.isInteger(mbs) || mbs < 1 || (vp === 2 && !Number.isInteger(perRound)))
@@ -11,6 +11,7 @@
     // Numbering by visit, then microbatch, makes the next visit id + mbs.
     const visits = 2 * chunks.length;
     const actions = visits * mbs;
+    const saved = events && new Float64Array(actions);
     const nextLocal = new Int32Array(actions).fill(-1);
     const pending = new Uint8Array(actions);
     const nextBatch = new Int32Array(visits);
@@ -28,6 +29,7 @@
         previous = id;
         counts[local] += backward ? -1 : 1;
         const bytes = counts.reduce((sum, count, i) => sum + count * chunks[i * pp + rank].saved, 0);
+        if (events) saved[id] = bytes;
         if (bytes > peaks[rank]) {
           peaks[rank] = bytes;
           live[rank] = counts.slice();
@@ -59,6 +61,7 @@
       const index = backward ? visits - 1 - visit : visit;
       const chunk = chunks[index];
       const end = starts[id] + (backward ? chunk.backward : chunk.forward);
+      if (events) events.push({ rank: index % pp, chunk: index, microbatch: id % mbs, backward, start: starts[id], end, saved: saved[id] });
       seconds = Math.max(seconds, end);
       if (nextLocal[id] >= 0) arrive(nextLocal[id], end);
       if (id + mbs < actions) {
@@ -70,7 +73,15 @@
     return { seconds, peaks, live };
   }
 
-  const api = { simulate };
+  // Only the selected layout needs a full trace. Ranking skips event storage and sorting.
+  function trace(chunks, pp, mbs) {
+    const events = [];
+    const result = simulate(chunks, pp, mbs, events);
+    events.sort((a, b) => a.start - b.start || a.rank - b.rank);
+    return { ...result, events };
+  }
+
+  const api = { simulate, trace };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.DeepSeekV41Schedule = api;
 })(typeof window === "undefined" ? globalThis : window);

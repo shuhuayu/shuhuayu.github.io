@@ -1,0 +1,79 @@
+.life-gpu {
+  background: var(--encoder);
+}
+.life-host {
+  background: var(--decoder);
+}
+.life-span {
+  background: var(--gold-soft);
+  border-inline: 1px solid var(--gold);
+}
+#life-scale {
+  margin-left: auto;
+}
+.life-chart {
+  position: relative;
+  height: 138px;
+  border-block: 1px solid var(--line);
+  background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat;
+}
+#life-span,
+#life-marker,
+#life-plot {
+  position: absolute;
+  height: 100%;
+}
+#life-plot {
+  width: 100%;
+  fill: none;
+  stroke-width: 2;
+}
+#life-marker {
+  border-left: 2px solid var(--ink);
+  transform: translateX(-50%);
+}
+#life-action {
+  display: block;
+  width: calc(100% - 2 * var(--inset));
+  margin: 8px auto;
+}
+.life-controls,
+.life-controls .flash-presets {
+  margin: 0;
+}
+.life-controls {
+  color: var(--muted);
+  font-size: 12px;
+}
+.life-tensors :is(th, td) {
+  font-size: 12px;
+  padding: 8px;
+  min-width: 0;
+  vertical-align: middle;
+}
+.life-tensors :is(th, td):not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
+}
+.life-tensors tbody tr:nth-last-child(2) {
+  background: var(--encoder-soft);
+  color: var(--encoder);
+  font-weight: 700;
+}
+.life-tensors tbody tr:last-child th {
+  border-bottom: 0;
+}
+#life-budget {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-bottom: 0;
+}
+@media (max-width: 520px) {
+  #life-scale {
+    margin-left: 0;
+  }
+  .life-tensors :is(th, td) {
+    padding: 6px 3px;
+    font-size: 11px;
+  }
+}

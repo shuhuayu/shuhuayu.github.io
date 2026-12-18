@@ -139,7 +139,9 @@
     return { rows, slots, request, response, buffer, metadata };
   }
 
-  function gemm(g, tokens, ep, c) {
+  const analytical = (family, name, value) => value;
+
+  function gemm(g, tokens, ep, c, price = analytical) {
     const m = tokens * g.m * (g.routed ? ep : 1);
     const groups = g.groups / (g.routed ? ep : 1);
     const { k, n } = g;
@@ -149,8 +151,14 @@
     const traffic = bytes * (m * k + k * n + m * n);
     const forward = Math.max(flops / rate, traffic / (c.hbm * 1e12));
     const wgrad = Math.max(flops / rate, (bytes * m * (k + n) + 4 * k * n) / (c.hbm * 1e12));
-    const backward = wgrad + (g.detached ? 0 : forward) + (g.head ? 0 : forward);
+    const tag = `${g.name} · ${g.fp32 ? "FP32" : "BF16"} · ${groups} × ${m}×${k}×${n}`;
+    const fwd = price("matrix", tag + " · forward", groups * forward);
+    const backward =
+      price("matrix", tag + " · weight gradient", groups * wgrad) +
+      (g.detached ? 0 : price("matrix", tag + " · input gradient", groups * forward)) +
+      (g.head ? 0 : fwd);
     return {
+      tag,
       name: g.name,
       m,
       n,
@@ -159,8 +167,8 @@
       intensity: flops / traffic,
       fp32: !!g.fp32,
       bandwidth: traffic / (c.hbm * 1e12) > flops / rate,
-      forward: groups * forward,
-      backward: groups * backward,
+      forward: fwd,
+      backward,
     };
   }
 
@@ -188,7 +196,7 @@
     });
   }
 
-  function evaluate(c, pp, vp, policy) {
+  function evaluate(c, pp, vp, policy, price) {
     const tokens = c.context * c.docs;
     const dp = c.world / pp;
     const ep = Math.min(c.ep, dp, c.domain);
@@ -202,7 +210,8 @@
       return Math.max((bytes * remote) / c.nic, (bytes * (1 - remote)) / c.nvlink) / 1e9;
     };
     // The engine prepares both tables for all microbatches before entering the schedule.
-    const requests = mbs * sum(tables, (t) => rowTime(t.request));
+    const rowExchange = (name, bytes) => price("communication", `Engram ${name} · DP${dp} · ${bytes} B`, rowTime(bytes));
+    const requests = mbs * sum(tables, (t) => rowExchange("IDs", t.request));
     const metadata = mbs * sum(tables, (t) => t.metadata);
     const exchanges = policy === "retain" ? 4 : 6;
     const routing = tokens * activeExperts * dim * 2;
@@ -233,18 +242,32 @@
       const tableState = 16 * localTable;
       const gathered = pp === 1 ? inFlight[0] + inFlight[1] : view + fullGrad - (denseState + expertState) / 4;
 
-      const gemms = part.flatMap((l) => l.gemms.map((g) => gemm(g, tokens, ep, c)));
-      if (end) gemms.push(gemm({ name: "LM head", k: dim, n: model.spec.vocab, m: 1, groups: 1, head: true }, tokens, ep, c));
+      const gemms = part.flatMap((l) => l.gemms.map((g) => gemm(g, tokens, ep, c, price)));
+      if (end) gemms.push(gemm({ name: "LM head", k: dim, n: model.spec.vocab, m: 1, groups: 1, head: true }, tokens, ep, c, price));
       const matrixF = sum(gemms, (g) => g.forward);
       const matrixB = sum(gemms, (g) => g.backward);
-      const attn = part.map((l) => attention(l, c.context));
-      const attentionF = (tokens * sum(attn, (a) => a.bfForward / c.bf16 + a.fpForward / c.fp32)) / 1e12;
-      const attentionB = (tokens * sum(attn, (a) => a.bfBackward / c.bf16 + a.fpBackward / c.fp32)) / 1e12;
-      const computeF = matrixF + attentionF;
-      const computeB = matrixB + attentionB;
-      const epOne = (part.length * epBytes) / (c.nvlink * 1e9);
+      const attn = part.map((l) => ({ ...attention(l, c.context), type: `${l.mode} · ratio ${l.ratio}`, ratio: l.ratio, table: l.hasEngram }));
+      function attentionTime(a, backward) {
+        const pass = backward ? "backward + replay" : "forward";
+        const main = backward ? (a.main * 7) / 6 : a.main / 3;
+        const other = ((backward ? a.bfBackward : a.bfForward) - main) / c.bf16 + (backward ? a.fpBackward : a.fpForward) / c.fp32;
+        const name = a.type + " · " + pass;
+        return (
+          price("attention", "Gather · " + name, (tokens * main) / (1e12 * c.bf16)) +
+          (a.ratio ? price("attention", "Search + teacher · " + name, (tokens * other) / 1e12) : 0)
+        );
+      }
+      const attentionF = sum(attn, (a) => attentionTime(a, false));
+      const attentionB = sum(attn, (a) => attentionTime(a, true));
+      const extra = (pass) => sum(attn, (a) => price("other", `${a.type}${a.table ? " + Engram" : ""} · EP${ep} · ${policy} · ${pass}`, 0));
+      const extraF = extra("forward");
+      const extraB = extra("backward + replay");
+      const computeF = matrixF + attentionF + extraF;
+      const computeB = matrixB + attentionB + extraB;
+      const epOne = part.length * price("communication", `EP${ep} all-to-all · ${epBytes} B`, epBytes / (c.nvlink * 1e9));
       const lookups = part.filter((l) => l.hasEngram).map((l) => tables[model.spec.engramLayers.indexOf(l.index)]);
-      const rowBytes = sum(lookups, (t) => t.response);
+      const rowF = sum(lookups, (t) => rowExchange("vectors", t.response));
+      const rowB = sum(lookups, (t) => rowExchange("backward + replay", 2 * t.response));
 
       // Shared pools, selections and the decoder candidate tensor alias across local Reuse layers.
       let shared = 0;
@@ -270,37 +293,41 @@
       const transfers = policy === "retain" ? part.length * (2 * routing + tokens * dim * 2) : 0;
       const offloaded = policy === "offload" ? (part.length - 1) * stream : 0;
       const saved = checkpoint + shared + transfers - offloaded;
-      const copy = offloaded / (c.c2c * 1e9);
-      const hostF = Math.max(0, copy - computeF);
-      const hostB = Math.max(0, copy - computeB);
+      const copy = (direction) => (offloaded ? price("communication", `C2C ${direction} · ${offloaded} B`, offloaded / (c.c2c * 1e9)) : 0);
 
       // BF16 weight gather (except preserved FP32), FP32 gradient reduction.
-      const denseRing = (bytes) => ring(bytes, dp, owners, c);
-      const expertRing = (bytes) => ring(bytes, expertFsdp, owners / ep, c);
-      const denseGather = denseRing(view - 2 * routed);
-      const expertGather = expertRing(2 * routed);
-      const denseReduce = denseRing(4 * dense);
-      const expertReduce = expertRing(4 * routed);
+      const collective = (name, bytes, ranks, local) =>
+        ranks === 1 ? 0 : price("communication", `${name} · ${ranks} ranks · ${local} local · ${bytes} B`, ring(bytes, ranks, local, c));
+      const denseGather = collective("Dense gather", view - 2 * routed, dp, owners);
+      const expertGather = collective("Expert gather", 2 * routed, expertFsdp, owners / ep);
+      const denseReduce = collective("Dense reduce-scatter", 4 * dense, dp, owners);
+      const expertReduce = collective("Expert reduce-scatter", 4 * routed, expertFsdp, owners / ep);
       // Without PP the endpoint modules stay gathered through backward.
       const gather = denseGather + expertGather;
-      const backGather = gather - denseRing(2 * (front + end));
+      const backGather = pp === 1 ? collective("Dense gather", view - 2 * (routed + front + end), dp, owners) + expertGather : 0;
       const reduce = denseReduce + expertReduce;
       const sync = pp > 1 ? gather + reduce : 0;
-      function fsdpExtra(compute, comm, expert) {
+      function fsdpExtra(pass, compute, comm, expert) {
         if (pp > 1) return 0;
         if (c.overlap === "serial") return comm;
-        if (c.overlap === "ideal") return Math.max(0, comm - compute);
         const singleNicShare = owners === ep && comm ? expert / comm : 0;
-        return overlap(compute, comm, 1.3 - 0.2 * singleNicShare, 1.6 - 0.4 * singleNicShare) - compute;
+        const stress = c.overlap === "stress";
+        const a = price("overlap", pass + " · compute slowdown", stress ? 1.3 - 0.2 * singleNicShare : 1);
+        const b = price("overlap", pass + " · collective slowdown", stress ? 1.6 - 0.4 * singleNicShare : 1);
+        return Math.max(0, overlap(compute, comm, a, b) - compute);
       }
-      const fsdpF = fsdpExtra(computeF, gather, expertGather);
-      const fsdpB = fsdpExtra(computeB, backGather + reduce, expertGather + expertReduce);
-      const forward = computeF + hostF + 2 * epOne + rowTime(rowBytes) + fsdpF;
-      const backward = computeB + hostB + (exchanges - 2) * epOne + rowTime(2 * rowBytes) + fsdpB;
+      const fsdpF = fsdpExtra("Forward", computeF, gather, expertGather);
+      const fsdpB = fsdpExtra("Backward", computeB, backGather + reduce, expertGather + expertReduce);
+      // Independent C2C transfers can span the compute and FSDP interval, including any exposed collective tail.
+      const hostF = Math.max(0, copy("to host") - computeF - fsdpF);
+      const hostB = Math.max(0, copy("to GPU") - computeB - fsdpB);
+      const forward = computeF + hostF + 2 * epOne + rowF + fsdpF;
+      const backward = computeB + hostB + (exchanges - 2) * epOne + rowB + fsdpB;
       const cut = end ? null : packet(last, tokens, c.context);
       const domainOf = (r) => Math.floor((r * dp) / c.domain);
       const local = domainOf(rank) === domainOf((rank + 1) % pp);
       const link = (local ? c.nvlink : c.nic) * 1e9;
+      const send = (pass) => (cut ? price("communication", `PP${pp} ${pass} · ${local ? "NVLink" : "NIC"} · ${cut[pass]} B`, cut[pass] / link) : 0);
       return {
         rank,
         first: first.number,
@@ -310,13 +337,16 @@
         tableState,
         gathered,
         saved,
+        checkpoint,
+        transfers,
         offloaded,
         shared,
         scratch,
         matrix: matrixF + matrixB,
         attention: attentionF + attentionB,
         expert: exchanges * epOne,
-        rows: rowTime(3 * rowBytes),
+        rows: rowF + rowB,
+        other: extraF + extraB,
         fsdp: fsdpF + fsdpB,
         fsdpSolo: pp === 1 ? gather + backGather + reduce : 0,
         hostCopy: hostF + hostB,
@@ -325,8 +355,8 @@
         backward,
         cut,
         local,
-        sendForward: cut ? cut.forward / link : 0,
-        sendBackward: cut ? cut.backward / link : 0,
+        sendForward: send("forward"),
+        sendBackward: send("backward"),
       };
     });
     const run = schedule.simulate(chunks, pp, mbs);
@@ -357,11 +387,11 @@
         reserve: c.reserve * GiB,
       };
       const times = {};
-      for (const key of ["matrix", "attention", "expert", "rows", "fsdp", "hostCopy"]) times[key] = mbs * total(key);
+      for (const key of ["matrix", "attention", "expert", "rows", "fsdp", "hostCopy", "other"]) times[key] = mbs * total(key);
       const busy = mbs * (total("forward") + total("backward"));
       const params = (memory.experts + memory.dense + memory.tables) / 16;
       // AdamW reads master, gradient and both moments, then writes master and both moments.
-      const update = (params * 28) / (c.hbm * 1e12);
+      const update = price("optimizer", `AdamW · ${params} parameters`, (params * 28) / (c.hbm * 1e12));
       return {
         rank,
         owned,
@@ -414,7 +444,8 @@
     };
   }
 
-  function compare(input = {}) {
+  function configure(input = {}) {
+    for (const name of Object.keys(input)) if (!Object.hasOwn(defaults, name)) throw new RangeError("Unknown recipe field: " + name);
     const c = { ...defaults, ...input };
     const tokens = c.context * c.docs;
     if (
@@ -435,10 +466,22 @@
     for (const key of ["capacity", "reserve", "host", "bf16", "fp32", "hbm", "nvlink", "nic", "c2c"])
       if (!Number.isFinite(c[key]) || c[key] < 0 || (!c[key] && key !== "reserve" && key !== "host"))
         throw new RangeError("Invalid hardware budget.");
+    return c;
+  }
+
+  function evaluateRecipe({ pp, vp, ...input }, price = analytical) {
+    const c = configure(input);
+    if (![1, 2, 4, 8].includes(pp) || ![1, 2].includes(vp) || (pp === 1 && vp !== 1) || c.policy === "auto")
+      throw new RangeError("Specify a supported PP, virtual chunk count and checkpoint policy.");
+    return evaluate(c, pp, vp, c.policy, price);
+  }
+
+  function compare(input = {}, price = analytical) {
+    const c = configure(input);
     const candidates = [];
     for (const pp of [1, 2, 4, 8]) {
       for (const vp of pp === 1 ? [1] : [1, 2]) {
-        const options = (c.policy === "auto" ? policies : [c.policy]).map((policy) => evaluate(c, pp, vp, policy));
+        const options = (c.policy === "auto" ? policies : [c.policy]).map((policy) => evaluate(c, pp, vp, policy, price));
         options.sort((a, b) => Number(b.fits) - Number(a.fits) || (a.fits ? a.seconds - b.seconds : a.peak.bytes - b.peak.bytes));
         candidates.push({ ...options[0], options });
       }
@@ -447,7 +490,7 @@
     return { config: c, work: work(c.context), candidates };
   }
 
-  const api = { defaults, compare, work, attention, gemm, lookup, packet, overlap, partition };
+  const api = { defaults, configure, compare, evaluateRecipe, work, attention, gemm, lookup, packet, overlap, partition };
   if (node) module.exports = api;
   else root.DeepSeekV41Training = api;
 })(typeof globalThis === "object" ? globalThis : this);
