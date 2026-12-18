@@ -117,7 +117,9 @@
   }
 
   function recentNgrams(text) {
-    const tokens = text.trim().split(/\s+/).filter(Boolean);
+    // A vertical bar starts a new document in this word-level illustration.
+    const tokens = text.split("|").at(-1).trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return [];
     return [2, 3, 4].map((order) => {
       const recent = tokens.slice(-order);
       return { order, tokens: [...Array(Math.max(0, order - recent.length)).fill("<pad>"), ...recent] };
@@ -141,12 +143,14 @@
     ];
     const visible = Array.from({ length: currentPosition }, (_, index) => index);
     const rank = (positions, scores) => [...positions].sort((a, b) => scores[b] - scores[a] || a - b);
-    const blocks = Array.from({ length: Math.ceil(fullScores.length / blockSize) }, (_, index) => {
-      const positions = visible.filter((position) => Math.floor(position / blockSize) === index);
-      return { index, positions, score: positions.length ? Math.max(...positions.map((position) => fullScores[position])) : -Infinity };
-    });
-    const candidateBlocks = [...blocks]
-      .filter((block) => block.positions.length)
+    // Pin the newest reachable block for the candidate pool only. The Full
+    // layer still chooses its own top-k directly from the position scores.
+    const newest = Math.floor((currentPosition - 1) / blockSize);
+    const candidateBlocks = Array.from({ length: newest + 1 }, (_, index) => {
+      const start = index * blockSize;
+      const score = index === newest ? Infinity : Math.max(...fullScores.slice(start, start + blockSize));
+      return { index, score };
+    })
       .sort((a, b) => b.score - a.score || a.index - b.index)
       .slice(0, numCandidateBlocks)
       .map((block) => block.index);

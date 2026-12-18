@@ -50,6 +50,21 @@
 #harness details p {
   font-size: 14px;
 }
+#context tbody tr:last-child th {
+  border-bottom: 0;
+}
+#context td strong {
+  margin-left: 0.6em;
+  white-space: nowrap;
+}
+#context td .note {
+  display: block;
+  margin-top: 4px;
+}
+#context td .note span {
+  margin-left: 0.6em;
+  white-space: nowrap;
+}
 #calibration {
   border-top: 1px solid var(--line);
   padding-top: 16px;
@@ -131,6 +146,18 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 740px) {
+  #context :is(th, td) {
+    min-width: 0;
+    padding: 10px 6px;
+  }
+  #context td strong,
+  #context td .note span {
+    display: block;
+    margin-left: 0;
+  }
+  #context td .note {
+    font-size: 11px;
+  }
   #flash-edit-form .flash-fields:first-child {
     grid-template-columns: minmax(0, 1fr);
   }

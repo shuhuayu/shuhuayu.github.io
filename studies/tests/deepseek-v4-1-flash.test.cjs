@@ -113,14 +113,20 @@ test("Engram separates all stored table parameters from the 48 rows accessed per
   assert.deepEqual(M.recentNgrams("York")[0].tokens, ["<pad>", "York"]);
 });
 
-test("the worked search masks future positions and restricts Reindex to the Full layer's candidate blocks", () => {
+test("packed examples stop n-grams at document boundaries", () => {
+  assert.deepEqual(M.recentNgrams("New | York"), M.recentNgrams("York"));
+  assert.deepEqual(M.recentNgrams("New |"), []);
+});
+
+test("the newest block is pinned for Reindex without changing the Full layer's own top-k", () => {
   const full = M.attentionExample("Full");
   const reindex = M.attentionExample("Reindex");
   assert.equal(full.memoryEntries, 25);
   assert.equal(full.scoredPositions.length, 25);
   assert.deepEqual(full.selected, [2, 17, 22]);
-  assert.deepEqual(reindex.selected, [1, 18, 23]);
-  assert.equal(reindex.scoredPositions.length, 12);
+  assert.deepEqual(full.candidatePositions, [1, 2, 3, 4, 21, 22, 23, 24, 25]);
+  assert.deepEqual(reindex.selected, [1, 23, 25]);
+  assert.deepEqual(reindex.scoredPositions, full.candidatePositions);
   assert.deepEqual(reindex.candidatePositions, full.candidatePositions);
   assert.ok(!reindex.scoredPositions.includes(10));
   for (const example of [full, reindex]) {

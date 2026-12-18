@@ -28,16 +28,17 @@
       return counts.slice();
     });
     const sumLive = (index, bytes) => rank.owned.reduce((sum, ch, i) => sum + bytes(ch) * live[index][i], 0);
-    const host = actions.map((_, i) => sumLive(i, (ch) => ch.offloaded));
-    const peak = Math.max(rank.memory.saved, rank.host);
+    const host = actions.map((a) => a.host);
+    const livePeak = rank.memory.saved + rank.memory.pending;
+    const peak = Math.max(livePeak, rank.host);
     const line = (values, color) => {
       const path = values.map((bytes, i) => `${i ? "V" : "M0 "}${(100 - (bytes / peak) * 100).toFixed(2)}H${i + 1}`).join("");
       return `<path d="${path}" stroke="var(--${color})" vector-effect="non-scaling-stroke" />`;
     };
     const gpu = actions.map((a) => a.saved);
     element("host-key").hidden = element("host-peak").hidden = !rank.host;
-    element("budget").textContent = `Rank ${rank.rank} needs ${size(rank.bytes - rank.memory.saved)} for all other allocations including reserve,
-      plus ${size(rank.memory.saved)} at the GPU activation peak. Total HBM is ${size(rank.bytes)} against ${config.capacity} GiB.
+    element("budget").textContent = `Rank ${rank.rank} needs ${size(rank.bytes - livePeak)} for all other allocations including reserve,
+      plus ${size(livePeak)} at the peak of live checkpoints and pending sends. Total HBM is ${size(rank.bytes)} against ${config.capacity} GiB.
       Peak host offload is ${size(rank.host)} against ${config.host} GiB per GPU.`;
 
     const { dim, hcCopies } = window.DeepSeekV41.spec;
@@ -47,8 +48,8 @@
       ["Mix + routing IDs", (ch) => ch.checkpoint - streams(ch)],
       ["KV + indices", (ch) => ch.shared],
       ["EP transfers", (ch) => ch.transfers],
-      ["GPU total", (ch) => ch.saved],
-      ["Host streams", (ch) => ch.offloaded],
+      ["GPU checkpoints", (ch) => ch.saved],
+      ["Host payload", (ch) => ch.offloaded],
     ];
 
     function draw(index, forward, backward) {
@@ -85,7 +86,10 @@
       element("match").textContent = `Jump to matching ${action.backward ? "forward" : "backward"}`;
       element("match").onclick = () => inspect(match);
       const outstanding = rank.owned.map((ch, i) => `${layers(ch)} × ${live[index][i]}`);
-      element("live").textContent = `Unfinished forwards after this action · ${outstanding.join(" and ")}.`;
+      element("live").textContent =
+        `Unfinished forwards after this action · ${outstanding.join(" and ")}.` +
+        (config.sends === "defer" && x.pp > 1 ? ` Backward packets held until the update drains add ${size(action.queued)}.` : "") +
+        (rank.host && config.hostPool === "rounded" ? ` The host pools have reserved ${size(action.host)}, including reusable buffers.` : "");
       element("delta").textContent = action.backward ? "Released" : "Added";
       element("tensors").innerHTML = rows
         .map(
@@ -99,7 +103,7 @@
     slider.style.setProperty("--inset", `max(0px, ${50 / actions.length}% - 8px)`);
     slider.oninput = () => inspect(slider.valueAsNumber - 1);
     element("host-peak").onclick = () => inspect(host.indexOf(rank.host));
-    element("peak").onclick = () => inspect(actions.findIndex((a) => a.saved === rank.memory.saved));
+    element("peak").onclick = () => inspect(actions.findIndex((a) => a.saved === livePeak));
     element("peak").onclick();
   }
 

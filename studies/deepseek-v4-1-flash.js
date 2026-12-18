@@ -63,7 +63,7 @@
                 weights: `${integer(S.engramRows[S.engramLayers.indexOf(layer.index)])} rows × 256 channels`,
                 params: S.engramRows[S.engramLayers.indexOf(layer.index)] * S.engramHeadDim,
                 precision: "FP8 table rows and their scales",
-                info: "8 hash heads for each of 3 orders fetch 24 rows. Addresses depend only on token IDs and can be prefetched before this layer.",
+                info: "Eight hash heads for each of three orders fetch 24 rows. Token IDs, document boundaries and masks determine the addresses before the hidden state arrives.",
                 backward: "Lookup IDs and gradients to selected rows; distributed training returns row gradients to the table owners.",
               }),
               projection("engram_project", "Memory key / value projection", "keys [T, 4, 5120] + value [T, 5120]", 6144, 25600, {
@@ -92,10 +92,10 @@
           nodes: [
             node("input_mix", "Apply carried input coefficients", "[T, 5120]", {
               code: "Block.forward / hc_pre",
-              weights: layer.index === 0 ? "Initial uniform 1/4 coefficients" : "Input mix belongs to the previous sublayer",
+              weights: layer.index === 0 ? "Initial coefficients [1, 0, 0, 0]" : "Input mix belongs to the previous sublayer",
               info:
                 layer.index === 0
-                  ? "The first block starts with a uniform average of the four embedding streams."
+                  ? "The first block selects stream zero. All four streams start with the same token embedding."
                   : "Collapse four residual streams using the previous sublayer's input-mixing coefficients. These are already available when this block starts.",
               backward:
                 layer.index === 0
@@ -118,7 +118,7 @@
               params: 27,
               weights: "24 base values + 3 scale values",
               precision: "FP32 coefficient arithmetic",
-              info: "B mixes the incoming four residual streams; C distributes the attention output at the merge. The newly predicted A mixes the updated streams into the FFN input. Attention here uses A carried from the preceding FFN.",
+              info: "B mixes the incoming four residual streams; C distributes the attention output at the merge. The newly predicted A mixes the updated streams into the FFN input. Attention uses the incoming A, initialized at L1 and carried from the preceding FFN thereafter.",
               backward: "Coefficient logits, scaling values, and Sinkhorn intermediates or their recomputation.",
             }),
           ],
@@ -190,7 +190,7 @@
                   precision: ratio === 2 ? "FP32 projections and softmax pooling in the reference" : "BF16 projection in the reference",
                   info:
                     ratio === 2
-                      ? "Project values and channel-wise pooling scores from the current encoder layer input. Each completed, non-overlapping pair produces one latent."
+                      ? "Project values and channel-wise pooling scores from the current encoder layer input. Each complete pair within one document produces one latent. Its rotary position is the first token's, but it becomes visible only at the second."
                       : "Project global KV from H20 across the context. This is the global store shared by all 20 decoder layers; ratio 1 needs no pooling gate.",
                   backward: "Source hidden states and projection weights. Gradients from every consuming layer accumulate into this source.",
                 }
@@ -313,7 +313,7 @@
             info:
               layer.mode === "Reindex"
                 ? "Rescore at most 16,384 candidate positions per query. The selected positions can differ from earlier layers even though KV is shared."
-                : "The initial search scans visible global entries. At L21, top 2,048 eight-position blocks also create the shared candidate pool.",
+                : "Search all visible global entries. At L21, a separate selection keeps the newest visible block and up to 2,047 more blocks by maximum score.",
             backward:
               "Discrete indices themselves do not carry gradients. Training the indexer requires its dedicated objective and score-related intermediates.",
           }),
@@ -341,12 +341,19 @@
               backward:
                 "Main Q, selected/local KV, output and normalization statistics. The gather/scatter backward sends gradients to all memory sources.",
             }),
-            projection("output_group", "Grouped output compression", "[T, 8, 1024]", (S.heads * K) / S.outputGroups, S.outputGroups * S.outputRank, {
-              code: "Attention.wo_a",
-              weights: "[8, 1024, 4096]",
-              precision: "BF16 weights in the reference",
-              info: "Eight groups each combine 8 query-head outputs of width 512 into an intermediate of width 1024.",
-            }),
+            projection(
+              "output_group",
+              "Inverse RoPE + grouped output",
+              "[T, 8, 1024]",
+              (S.heads * K) / S.outputGroups,
+              S.outputGroups * S.outputRank,
+              {
+                code: "Attention.forward / Attention.wo_a",
+                weights: "[8, 1024, 4096]",
+                precision: "The inference example simulates FP8 on the grouped input and uses BF16 weights.",
+                info: "Apply inverse RoPE to the last 64 channels of each attention head. Group the 64 heads into eight sets of eight. Each group projects 8 × 512 features to 1,024.",
+              }
+            ),
             projection("output_project", "Output projection", "[T, 5120]", S.outputGroups * S.outputRank, D, {
               code: "Attention.wo_b",
               precision: "BF16 weights in the reference",
@@ -423,7 +430,7 @@
             node("expert_act", "Bounded SwiGLU / limit 10", "[R, 2304]", {
               code: "Expert.forward",
               precision: "FP32 clamp, SiLU, product, and routed weighting; cast to the input dtype before the down GEMM",
-              info: "Cap the gate at +10 only, bound the up branch to [-10, +10], and multiply ordinary SiLU(gate) by up. Negative gate values are not lower-clamped. Routed experts apply their selected weight before the cast and down projection.",
+              info: "Cap the gate at +10, bound the up branch to [-10, +10], and multiply SiLU(gate) by up. The release applies the routing weight before the cast and down projection.",
               backward: "Gate and up values, clamp/activation intermediates, and selected routing weights.",
             }),
             projection("expert_down", "Routed down GEMMs", "[R, 5120]", S.expertDim, D, {
@@ -914,17 +921,21 @@
 
   function renderEngram() {
     const groups = M.recentNgrams(byId("engram-text").value);
-    byId("ngram-grid").innerHTML = groups
-      .map(
-        (group) => `<div class="ngram-group"><span class="label">${group.order}-gram / ending at current token</span>
+    if (!groups.length) {
+      byId("ngram-grid").textContent = "Enter a token in the current document to see its lookups.";
+    } else {
+      byId("ngram-grid").innerHTML = groups
+        .map(
+          (group) => `<div class="ngram-group"><span class="label">${group.order}-gram / ending at current token</span>
       <strong class="ngram-phrase">${escape(group.tokens.join(" "))}</strong>
       <div class="hash-heads" role="group" aria-label="Eight hash-head table lookups">${Array.from(
         { length: 8 },
         (_, index) => `<span>Head ${index + 1}</span>`
       ).join("")}</div>
       <p class="note">8 vectors × 256 channels</p></div>`
-      )
-      .join("");
+        )
+        .join("");
+    }
     const gate = Number(byId("engram-gate").value) / 100;
     byId("engram-gate-label").textContent = gate.toFixed(2);
     byId("engram-gate-result").textContent = `Updated stream = H + ${gate.toFixed(2)} × V`;
@@ -961,15 +972,14 @@
       .join("");
     const layer = { Full: 21, Reindex: 29, Reuse: 30 }[mode];
     const descriptions = {
-      Full: "L21 builds the 1:1 global store from H20. Its indexer searches all 25 visible entries, selects three positions, and builds the candidate pool.",
-      Reindex:
-        "L29 reads L21's global KV and indexer K. Its own indexer query rescores the 12 candidate positions and selects a new three-position set.",
+      Full: "L21 builds the global store from H20. It selects three entries from all 25 visible positions, then chooses candidate blocks separately for later indexers.",
+      Reindex: `L29 uses L21's indexer keys to rescore the ${example.candidatePositions.length} visible candidate positions. Its own query selects three positions from that pool.`,
       Reuse:
         "L30 reads L21's global KV and L29's position IDs. It performs no new indexer query or scoring. Its own main query computes fresh attention.",
     };
     byId("selection-readout").innerHTML = `<div class="selection-metrics">
       <div><strong>${example.memoryEntries}</strong><span>stored visible global entries / L21</span></div>
-      <div><strong>${example.scoredPositions.length}</strong><span>indexer positions scored by L${layer}</span></div>
+      <div><strong>${example.scoredPositions.length}</strong><span>eligible search positions at L${layer}</span></div>
       <div><strong>${example.topK}</strong><span>global positions read by main attention</span></div></div>
       <p>${descriptions[mode]}</p><div class="formula">KV21 at [${example.selected.join(
         ", "

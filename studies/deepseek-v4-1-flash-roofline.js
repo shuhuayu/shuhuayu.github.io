@@ -34,7 +34,9 @@
       profile && !current()
         ? "Profile paused. Restore its workload or load a matching file. The previous profile is still available to save."
         : profile
-          ? `${profile.source} · ${values.size} entries loaded. Each calibrated row shows matched inputs / required inputs. The remaining costs use the analytical model.`
+          ? `${profile.source} · ${values.size} ${
+              values.size === 1 ? "entry" : "entries"
+            } loaded. Each calibrated row shows matched inputs / required inputs. The remaining costs use the analytical model.`
           : mode === "analytical"
             ? "Uses the hardware rates above. Select Compare both to add measured times and see their effect on the schedule."
             : "No timings loaded. Enter a measurement below or load a JSON profile to generate calibrated predictions. No data leaves this page.";

@@ -13,13 +13,14 @@
   const layout = (x) => (x.pp === 1 ? "FSDP" + x.dp : "PP" + x.pp + " · " + (x.vp === 1 ? "1F1B" : "V2"));
   const key = (x) => x.pp + "-" + x.vp;
   const policies = { replay: "Replay blocks", retain: "Keep EP data", offload: "Offload inputs" };
-  const colors = ["encoder", "decoder", "moe", "vision", "gold", "residual", "muted", "line-strong"];
+  const colors = ["encoder", "decoder", "moe", "vision", "gold", "residual", "muted", "line-strong", "line"];
   const memory = [
     "Expert state",
     "Dense state",
     "Engram state",
     "Views + extra gradients",
     "Saved activations",
+    "Pending sends",
     "Engram metadata",
     "Active buffers",
     "Reserve",
@@ -28,7 +29,7 @@
     "Matrix multiplies",
     "Attention + search",
     "Expert exchanges",
-    "Engram vectors",
+    "Engram backward + I/O",
     "FSDP overhead",
     "Exposed host copies",
     "Other layer work",
@@ -36,7 +37,7 @@
     "Pipeline idle",
     "Exposed hops",
     "Stage gather + reduce",
-    "AdamW traffic",
+    "Optimizer update",
   ];
   const presets = {
     reference: { world: 64, context: 4096, docs: 1, batch: 262144, ep: 64, policy: "replay", domain: 64, overlap: "ideal" },
@@ -59,12 +60,13 @@
       `<label>${label}<input name="${name}" type="number" min="${name === "host" || name === "reserve" ? 0 : 1}"
         ${name === "capacity" ? 'max="288"' : ""} step="any" value="${training.defaults[name]}" required /></label>`;
     form.innerHTML = `<div class="flash-presets" role="group" aria-label="Training scenarios">
-      <button type="button" data-flash-case="small">32 GPUs · state alone</button>
+      <button type="button" data-flash-case="small">32 GPUs · 4K</button>
       <button type="button" data-flash-case="reference">64 GPUs · 4K per rank</button>
       <button type="button" data-flash-case="packed">Four packed 4K docs</button>
       <button type="button" data-flash-case="scale">512 GPUs · 8K</button>
       <button type="button" data-flash-case="long">512 GPUs · 64K</button>
     </div>
+    <p class="note">Each preset restores the default assumptions. Change one field at a time to see what affects the ranking.</p>
     <div class="flash-fields">
       ${choices("world", "GB300 GPUs", [32, 64, 128, 256, 512])}
       ${choices("context", "Tokens / document", [4096, 8192, 16384, 32768, 65536])}
@@ -74,7 +76,20 @@
       ${choices("policy", "Checkpoint policy", { auto: "Compare all", ...policies })}
       ${choices("overlap", "FSDP overlap", { ideal: "Ideal", stress: "With contention", serial: "Serialized" })}
       ${choices("domain", "GPUs / NVLink domain", [64, 8])}
+      ${choices("optimizer", "Optimizer assignment", { adamw: "AdamW", mixed: "DeepSeek mix" })}
+      ${choices("exchange", "Engram exchange", { fixed: "Fixed slots", balanced: "Balanced ideal" })}
+      ${choices("gradient", "Engram gradient", { direct: "Add in place", dense: "Dense temporary" })}
+      ${choices("candidates", "Decoder search", { positions: "Position IDs", blocks: "Block IDs", full: "Unrestricted" })}
     </div>
+    <details id="flash-execution"><summary>Search work, pipeline buffers and host allocation</summary>
+    <div class="flash-fields">
+      ${choices("tiles", "Decoder search tiles", { rectangular: "Before masking", causal: "Visible only" })}
+      ${choices("sends", "Backward packets", { stream: "Release on send", defer: "Hold until drain" })}
+      ${choices("hostPool", "Host allocation", { exact: "Exact live bytes", rounded: "Rounded pools" })}
+    </div>
+    <p class="note">Position and block IDs encode the same hierarchical search. Unrestricted Reindex can choose different positions.
+      Visible-only tiles assume perfect skipping of masked scores. Holding packets counts every pending backward tensor until the pipeline drains.
+      Rounded pools keep each chunk's largest allocation and round individual buffers up to a power of two.</p></details>
     <details><summary>Hardware rates and memory allowances</summary>
     <div class="flash-fields">
       ${hardware("capacity", "Usable HBM · GiB")}
@@ -134,9 +149,16 @@
     const calibrating = !isMemory && roof.mode !== "analytical";
     const top = candidates[0];
     const eligible = candidates.filter((x) => x.fits);
-    $("sizing").textContent = `${number(c.batch)} tokens per update · ${number(top.tokens)} tokens per local microbatch · ${gib(
-      (16 * shapes.totalParams) / c.world
-    )} average FP32 state · ${c.capacity} GiB usable per GPU. Text only, TP1, CP1. Each GPU keeps a ${c.reserve} GiB reserve.`;
+    const state = shapes.stateBytes(c.optimizer) / c.world;
+    $("sizing").textContent =
+      `${number(c.batch)} tokens per update · ${number(top.tokens)} tokens per local microbatch · ${gib(state)} average FP32 state · ${
+        c.capacity
+      } GiB usable per GPU. Text only, TP1, CP1. Each GPU keeps a ${c.reserve} GiB reserve.` +
+      (c.optimizer === "mixed"
+        ? " Muon and Sinkhorn use one moment. Their modeled update is a traffic floor. Measure the iterative work and workspace separately."
+        : "") +
+      (c.exchange === "balanced" ? " Balanced exchange assumes even demand with no extra coordination cost." : "") +
+      (c.candidates === "full" ? " Unrestricted Reindex searches the full visible history and can change the selected positions." : "");
     const margin = eligible.length > 1 ? (eligible[1].seconds / top.seconds - 1) * 100 : 0;
     const summary = calibrating
       ? roof.verdict()
@@ -152,7 +174,7 @@
     $("verdict").innerHTML = top.fits
       ? `<strong>${eligible.length} of ${candidates.length} layouts within budget.</strong> ${summary}`
       : `<strong>No layout clears both budgets.</strong> ${gib(top.peak.bytes)} is the smallest device estimate. ${
-          (shapes.totalParams * 16) / c.world > c.capacity * 2 ** 30
+          state > c.capacity * 2 ** 30
             ? "Even the evenly divided FP32 state exceeds capacity. Try more GPUs."
             : "Try a smaller local microbatch, another policy or more GPUs."
         }`;
@@ -185,9 +207,11 @@
     const mem = Object.values(rank.memory);
     $("memory-bars").innerHTML = bars(mem, memory, gib);
     const ranges = rank.owned.map((ch, j) => `L${ch.first}–${ch.last} × ${rank.live[j]}`);
-    $("rank-note").textContent = `Rank ${rank.rank} holds ${ranges.join(" and ")} unfinished forwards at its saved-memory peak. Its budget is ${gib(
-      rank.bytes
-    )} on device and ${gib(rank.host)} on the host. Each bar uses the largest category as its scale.`;
+    $("rank-note").textContent = `Rank ${rank.rank} holds ${ranges.join(
+      " and "
+    )} unfinished forwards when checkpoints and pending sends peak together. Its budget is ${gib(rank.bytes)} on device and ${gib(
+      rank.host
+    )} on the host. Each bar uses the largest category as its scale.`;
     window.DeepSeekV41Memory.render(selected, study.config, rank);
   }
 
@@ -218,19 +242,19 @@
         )
         .join("") + (x.options.length === 1 ? '<a href="#recipes">Choose “Compare all” to see the alternatives.</a>' : "");
     const t = x.tables[0];
-    const useful = x.tokens * window.DeepSeekV41.engram().moduleInput * 2;
+    const extra = c.gradient === "dense" && x.mbs > 1 ? 4 * t.rows * window.DeepSeekV41.spec.engramHeadDim : 0;
     $("lookup").innerHTML =
-      `<h3>L2 · ${x.dp} row owners · one microbatch</h3>` +
+      `<h3>L2 · ${x.dp} row owners · ${c.exchange === "fixed" ? "fixed slots" : "balanced ideal"}</h3>` +
       '<div class="flash-metrics">' +
       metrics([
         [number(t.slots), "Reserved rows per owner"],
-        [size(useful), "Useful BF16 features"],
+        [size(t.useful), "Useful BF16 features"],
         [size(t.response), "Remote response"],
-        [number(t.buffer / useful, 2) + "×", "Allocated slots / useful rows"],
+        [number(t.buffer / t.useful, 2) + "×", "Allocated slots / useful rows"],
       ]) +
       `</div><p class="note">An owner keeps ${number(t.rows)} rows. One requester sends ${size(t.request)} of IDs and flags to its peers.
         The remote response counts ${x.dp - 1} peers. Including local slots, a BF16 buffer takes ${size(t.buffer)}.
-        Backward needs at least ${size(4 * t.buffer)} for the two BF16 gradient buffers and the FP32 cast.
+        Backward budgets ${size(4 * t.buffer)} for the BF16 buffers and FP32 cast${extra ? `, plus ${size(extra)} for a fresh dense gradient` : ""}.
         L15 reserves ${number(x.tables[1].slots)} rows per owner.</p>`;
     renderRank();
   }
@@ -292,13 +316,46 @@
     $("flops").innerHTML = metrics([
       [number(study.work.linear / 1e9, 2), "Matrix training GFLOP/token"],
       [number(study.work.replay / 1e9, 2), "Extra matrix replay"],
-      [number(study.work.conventional / 1e9, 2), "TorchTitan model GFLOP/token"],
+      [number(study.work.conventional / 1e9, 2), "Conventional model GFLOP/token"],
       [number(study.work.issued / 1e9, 2), "Estimated contractions incl. replay"],
     ]);
   }
 
+  function renderEngramComparison() {
+    for (const [scenario, label] of [
+      ["scale", "8k"],
+      ["long", "64k"],
+    ]) {
+      const winners = {};
+      for (const exchange of ["fixed", "balanced"]) {
+        const { candidates } = training.compare({ ...presets[scenario], exchange });
+        const cell = $(label + "-" + exchange);
+        const best = candidates[0];
+        if (!best.fits) {
+          cell.textContent = "No fit";
+          continue;
+        }
+        winners[exchange] = best;
+        cell.innerHTML = `<a href="#recipes" data-flash-case="${scenario}" data-exchange="${exchange}">${layout(best)} <strong>${sec(
+          best.seconds
+        )}</strong></a>
+          <span class="note">${policies[best.policy]} <span>${gib(best.peak.bytes)} GPU</span></span>`;
+      }
+      if (label !== "8k" || !winners.fixed || !winners.balanced) continue;
+      const same = key(winners.fixed) === key(winners.balanced);
+      const full = (strategy) => training.lookup(0, presets.scale.world, presets.scale.context, strategy).buffer;
+      $("engram-takeaway").textContent =
+        `At 8K the FSDP512 response buffer per table shrinks from ${size(full("fixed"))} to ${size(full("balanced"))}. ` +
+        (same
+          ? `${layout(winners.fixed)} leads under both assumptions.`
+          : `The predicted lead moves from ${layout(winners.fixed)} to ${layout(
+              winners.balanced
+            )}. Measure the distribution of requests per owner before picking a layout.`);
+    }
+  }
+
   function renderScan() {
-    const data = [4096, 8192, 16384, 65536, 262144, 1048576].map((n) => training.work(n));
+    const data = [4096, 8192, 16384, 65536, 262144, 1048576].map((n) => training.work(n, study.config.candidates, study.config.tiles));
     const max = Math.max(...data.map((d) => Math.max(d.main, d.search)));
     $("scan").innerHTML =
       '<div class="flash-scale"><b>Context</b><b>Main attention</b><b>Search only</b></div>' +
@@ -356,7 +413,7 @@
     const n = Number($("cut").value);
     $("cut-value").value = n;
     const x = selected;
-    const p = training.packet(shapes.layers[n - 1], x.tokens, study.config.context);
+    const p = training.packet(shapes.layers[n - 1], x.tokens, study.config.context, study.config.candidates);
     const components = [p.stream, p.pool, p.selected, p.selected, p.candidates];
     const draw = (backward) => `<div class="flash-wire"><b>${backward ? "Backward" : "Forward"}</b>
       <span class="flash-track">${components
@@ -372,7 +429,13 @@
         .map(
           (v, i) =>
             `<span><i style="background:var(--${colors[i]})"></i>${
-              ["Streams + mix", "KV + index keys", "Scores", "Selected IDs", "Candidate IDs"][i]
+              [
+                "Streams + mix",
+                "KV + index keys",
+                "Scores",
+                "Selected IDs",
+                study.config.candidates === "blocks" ? "Block IDs" : "Candidate positions",
+              ][i]
             } · ${size(v)}</span>`
         )
         .join("") +
@@ -507,6 +570,7 @@
     const top = study.candidates[0];
     inspect(study.candidates.find((x) => key(x) === layoutKey) || (isMemory ? top : roof.ordered()[0]));
     if (isMemory) return;
+    renderScan();
     const scenario = c.overlap === "ideal" ? "stress" : "ideal";
     const other = training.compare({ ...c, overlap: scenario }).candidates[0];
     const mode = { ideal: "ideal overlap", stress: "contention", serial: "serialized collectives" };
@@ -522,7 +586,9 @@
   }
 
   recipeControls();
+  if (!isMemory) renderEngramComparison();
   const initial = window.DeepSeekV41Series.recipe();
+  $("execution").open = ["sends", "hostPool", "tiles"].some((k) => initial.config[k] !== training.defaults[k]);
   for (const [name, value] of Object.entries(initial.config)) {
     const field = fields[name];
     if (name === "batch" && !Array.from(field.options).some((o) => Number(o.value) === value)) field.add(new Option(number(value), value));
@@ -548,7 +614,9 @@
   });
   for (const b of document.querySelectorAll("[data-flash-case]")) {
     b.addEventListener("click", () => {
+      form.reset();
       for (const [name, value] of Object.entries(presets[b.dataset.flashCase])) fields[name].value = value;
+      if (b.dataset.exchange) fields.exchange.value = b.dataset.exchange;
       if (!isMemory) $("latency").value = 0;
       update(b.dataset.flashCase === "reference" ? "1-1" : undefined);
     });
@@ -591,7 +659,8 @@
       scope:
         "Text training only. Analytical candidates and memory-filtered recipe ranks. Timings in seconds except profile entries, storage in bytes, work in FLOP/token.",
       source: "https://shuhuayu.github.io/studies/deepseek-v4-1-flash-roofline.html",
-      torchTitan: "a74a9d54262669c7b48aa05260a4d1b423721b9b",
+      assumptions:
+        "FP32 state and gradients, BF16 lookups and residual streams, TP1 and CP1, balanced experts, independent pipeline links. Mixed optimizer timing is a single-pass HBM floor.",
       inspected: key(selected),
       ...study,
       ...roof.exportData(),
@@ -603,6 +672,5 @@
     renderRanking();
     inspect(selected);
   });
-  renderScan();
   update(initial.layout);
 })();

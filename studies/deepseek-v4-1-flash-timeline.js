@@ -79,7 +79,7 @@
     <p class="note">Choose a rank or click a pass. Use the slider to inspect each action${runs.length === 2 ? " in both views" : ""}.
       ${actions > 1200 ? "At this scale adjacent passes merge in the chart." : ""}
       Time runs from the first forward through the last backward. Idle time includes waiting for data and for other ranks to finish.
-      ID requests, stage synchronization and AdamW sit outside this interval.
+      ID requests, stage synchronization and the optimizer update sit outside this interval.
       ${analytical.pp === 1 ? "Choose a pipeline layout to see the stages fill and drain." : ""}</p>${missing}`;
 
     const slider = host.querySelector("input");

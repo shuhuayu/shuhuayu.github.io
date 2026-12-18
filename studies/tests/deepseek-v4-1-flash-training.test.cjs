@@ -1,8 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { layers, totalParams, logicalParams } = require("../deepseek-v4-1-flash-shapes.js");
+const { layers, totalParams, logicalParams, stateBytes, finalNorm } = require("../deepseek-v4-1-flash-shapes.js");
 const { simulate, trace } = require("../deepseek-v4-1-flash-schedule.js");
-const { compare, work, attention, packet, lookup, overlap, gemm, defaults } = require("../deepseek-v4-1-flash-training.js");
+const { compare, evaluateRecipe, work, attention, packet, lookup, overlap, gemm, defaults } = require("../deepseek-v4-1-flash-training.js");
 
 test("the text backbone stores all experts and pads each Engram table separately", () => {
   assert.equal(logicalParams, 748_494_654_064);
@@ -16,7 +16,7 @@ test("the text backbone stores all experts and pads each Engram table separately
 });
 
 test("enumerating causal pairs reproduces the per-token attention work across all 40 layers", () => {
-  for (const length of [127, 1025, 65536]) {
+  for (const length of [127, 1025, 16385, 65536]) {
     let reads = 0,
       scans = 0,
       trained = 0;
@@ -25,7 +25,9 @@ test("enumerating causal pairs reproduces the per-token attention work across al
       const enc = Math.min(pairs, 512);
       const dec = Math.min(p, 512);
       reads += 40 * Math.min(p, 128) + 18 * enc + 20 * dec;
-      scans += 3 * pairs + p + 4 * Math.min(p, 16384);
+      const fullBlocks = Math.min(2047, Math.floor((p - 1) / 8));
+      const newest = ((p - 1) % 8) + 1;
+      scans += 3 * pairs + p + 4 * (8 * fullBlocks + newest);
       trained += 3 * enc + 5 * dec;
     }
     const w = work(length);
@@ -147,6 +149,96 @@ test("slowdown applies only while compute and communication overlap", () => {
   assert.equal(overlap(10, 15, 1, 1), 15);
   assert.equal(overlap(10, 15, 1.2, 1.5), 12 + 7);
   assert.equal(overlap(15, 10, 1.5, 1.2), 12 + 7);
+});
+
+test("one fewer moment reduces matrix state and optimizer traffic without shrinking gathered gradients", () => {
+  const small = layers.reduce((n, layer) => n + layer.small, finalNorm);
+  const matrices = totalParams - small;
+  const base = compare({ policy: "retain" });
+  const mixed = compare({ optimizer: "mixed", policy: "retain" });
+  assert.equal(stateBytes("mixed"), 12 * matrices + 16 * small);
+  for (const x of mixed.candidates) {
+    const adam = base.candidates.find((y) => y.pp === x.pp && y.vp === x.vp);
+    let state = 0,
+      traffic = 0;
+    for (const r of x.ranks) {
+      const m = r.memory;
+      state += m.experts + m.dense + m.tables;
+      traffic += r.updateBytes;
+      assert.equal(m.working, adam.ranks[r.rank].memory.working);
+    }
+    assert.equal(state * x.dp, stateBytes("mixed"));
+    assert.equal(traffic * x.dp, 20 * matrices + 28 * small);
+  }
+});
+
+test("block IDs compact packets without changing search, unrestricted search and causal skipping have different costs", () => {
+  const n = 65536;
+  const position = packet(layers[29], n, n);
+  const block = packet(layers[29], n, n, "blocks");
+  assert.equal(block.candidates, 512 * 2 ** 20);
+  assert.equal(position.forward - block.forward, 7 * block.candidates);
+  assert.equal(position.backward, block.backward);
+  assert.equal(packet(layers[29], n, n, "full").candidates, 0);
+  assert.deepEqual(work(n, "blocks"), work(n));
+  assert.ok(work(n, "full").search > work(n).search);
+  assert.equal(work(n, "positions", "causal").search, work(n).search);
+  assert.ok(work(n, "positions", "causal").issued < work(n).issued);
+});
+
+test("the 512-GPU comparison changes the winning layout at 8K and the feasible checkpoint policy at 64K", () => {
+  const winner = (context, exchange) => compare({ world: 512, batch: 2 ** 25, context, exchange }).candidates[0];
+  const fixed = winner(8192, "fixed");
+  const balanced = winner(8192, "balanced");
+  assert.deepEqual([fixed.pp, fixed.vp, balanced.pp], [4, 2, 1]);
+  assert.equal(balanced.tables[0].buffer, 96 * 2 ** 20);
+  assert.equal(lookup(0, 512, 8192).buffer, 4 * 2 ** 30);
+  const long = winner(65536, "fixed");
+  assert.equal(long.policy, "offload");
+  assert.equal(long.options.find((o) => o.policy === "replay").fits, false);
+  const replay = winner(65536, "balanced");
+  assert.equal(replay.policy, "replay");
+  assert.ok(replay.fits);
+});
+
+test("a dense table gradient overlaps an accumulated shard only after the first microbatch", () => {
+  const recipe = { pp: 2, vp: 2, policy: "retain" };
+  const direct = evaluateRecipe(recipe);
+  const dense = evaluateRecipe({ ...recipe, gradient: "dense" });
+  const shard = 4 * dense.tables[0].rows * 256;
+  assert.equal(dense.ranks[0].memory.transient, 4 * dense.tables[0].buffer + shard);
+  assert.ok(direct.fits && !dense.fits);
+  const expected = (4 * (dense.mbs - 1) * shard) / (defaults.hbm * 1e12);
+  assert.ok(Math.abs(dense.ranks[0].times.rows - direct.ranks[0].times.rows - expected) < 1e-10);
+  const single = evaluateRecipe({ pp: 1, vp: 1, policy: "replay", gradient: "dense", batch: 262144 });
+  assert.equal(single.mbs, 1);
+  assert.equal(single.peak.memory.transient, evaluateRecipe({ pp: 1, vp: 1, policy: "replay", batch: 262144 }).peak.memory.transient);
+});
+
+test("pinned pools retain each chunk's high-water mark without adding bytes on the host link", () => {
+  const recipe = { world: 128, batch: 2 ** 25, context: 65536, pp: 2, vp: 2, policy: "offload" };
+  const exact = evaluateRecipe(recipe);
+  const rounded = evaluateRecipe({ ...recipe, hostPool: "rounded" });
+  assert.equal(exact.ranks[0].host, 112.5 * 2 ** 30);
+  assert.equal(rounded.ranks[0].host, (4 + 2) * 9 * 4 * 2 ** 30);
+  assert.equal(exact.seconds, rounded.seconds);
+  assert.equal(exact.peak.bytes, rounded.peak.bytes);
+  assert.ok(exact.fits && !rounded.fits);
+  const chunks = rounded.ranks.flatMap((r) => r.owned).sort((a, b) => a.first - b.first);
+  const events = trace(chunks, 2, rounded.mbs).events.filter((e) => e.rank === 0);
+  assert.equal(events.at(-1).host, rounded.ranks[0].host);
+});
+
+test("deferred gradient packets remain live when checkpoints drain", () => {
+  const recipe = { world: 128, batch: 2 ** 25, pp: 8, vp: 2, policy: "retain" };
+  const held = evaluateRecipe({ ...recipe, sends: "defer" });
+  const chunks = held.ranks.flatMap((r) => r.owned).sort((a, b) => a.first - b.first);
+  const events = trace(chunks, 8, held.mbs).events.filter((e) => e.rank === 5);
+  const rank = held.ranks[5];
+  assert.equal(events.at(-1).queued, held.mbs * (chunks[4].cut.backward + chunks[12].cut.backward));
+  assert.equal(events.at(-1).saved, events.at(-1).queued);
+  assert.equal(Math.max(...events.map((e) => e.saved)), rank.memory.saved + rank.memory.pending);
+  assert.ok(evaluateRecipe(recipe).fits && !held.fits);
 });
 
 test("asymmetric pipeline waits for each direction of a hop and releases stashes at backward", () => {

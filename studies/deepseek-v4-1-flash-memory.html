@@ -5,21 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="Explore memory per GPU for DeepSeek V4.1 Flash. Compare Engram placement, FSDP, expert parallelism, pipeline schedules and checkpointing on 32 to 512 GB300s."
+      content="Which DeepSeek V4.1 Flash training recipes fit on 32 to 512 GB300s? Count optimizer state, trace activation lifetimes and check GPU and host memory per rank."
     />
     <meta name="robots" content="noindex, follow" />
     <title>DeepSeek V4.1 Flash · Memory</title>
     <link rel="canonical" href="https://shuhuayu.github.io/studies/deepseek-v4-1-flash-memory.html" />
-    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=levels-1" />
-    <link rel="stylesheet" href="./kimi-k3-series.css" />
-    <link rel="stylesheet" href="./deepseek-v4-1-flash-memory.css?v=levels-1" />
-    <script src="./deepseek-v4-1-flash-series.js?v=levels-1" defer></script>
-    <script src="./deepseek-v4-1-flash-model.js?v=20261102" defer></script>
-    <script src="./deepseek-v4-1-flash-shapes.js" defer></script>
-    <script src="./deepseek-v4-1-flash-schedule.js?v=levels-1" defer></script>
-    <script src="./deepseek-v4-1-flash-training.js?v=levels-1" defer></script>
-    <script src="./deepseek-v4-1-flash-memory.js?v=levels-1" defer></script>
-    <script src="./deepseek-v4-1-flash-lab.js?v=levels-1" defer></script>
+    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=study-2" />
+    <link rel="stylesheet" href="./kimi-k3-series.css?v=study-2" />
+    <link rel="stylesheet" href="./deepseek-v4-1-flash-memory.css?v=study-2" />
+    <script src="./deepseek-v4-1-flash-series.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-model.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-shapes.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-schedule.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-training.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-memory.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-lab.js?v=study-2" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to the study</a>
@@ -38,49 +38,103 @@
       <header class="hero flash-headline">
         <div class="eyebrow">DeepSeek V4.1 Flash studies / 02</div>
         <h1>Memory on GB300s</h1>
-        <p class="dek">Two Engram tables hold 196 billion parameters. Where those tables land can decide whether the model fits.</p>
+        <p class="dek">The same 64 GPUs can fit one layout and exceed the budget on another. Follow the two Engram tables to see why.</p>
         <div class="stats" role="group" aria-label="Memory reference figures">
           <div class="stat"><strong>748.49B</strong><span>logical text parameters</span></div>
           <div class="stat"><strong>10.89 TiB</strong><span>FP32 state with AdamW</span></div>
-          <div class="stat"><strong>174.3 GiB</strong><span>average state per GPU at 64 GPUs</span></div>
-          <div class="stat"><strong>276.6 GiB</strong><span>usable HBM per GPU in the model</span></div>
+          <div class="stat"><strong>174.3 GiB</strong><span>average AdamW state per GPU at 64 GPUs</span></div>
+          <div class="stat"><strong>276.6 GiB</strong><span>default usable HBM per GPU</span></div>
         </div>
         <p class="disclosure">
-          Start with the <a href="./deepseek-v4-1-flash.html#parameters">text backbone and Engram</a>. The default uses 64 GB300s, 4,096 tokens per
-          document and one document per microbatch. For the serving KV cache, see <a href="./deepseek-v4-1-flash.html#cache">Model</a>.
+          This study estimates training memory for the <a href="./deepseek-v4-1-flash.html#parameters">text backbone and Engram</a>.
+          <a href="./deepseek-v4-1-flash.html#cache">Model</a> covers the serving cache.
+          <a href="./deepseek-v4-1-flash-roofline.html#recipes">Roofline</a> compares update times for the recipes that fit.
         </p>
         <nav class="study-links" aria-label="Jump to a section">
           <a href="#memory">State and placement</a><a href="#recipes">Memory calculator</a><a href="#ranks">Per-rank memory</a
-          ><a href="#lifetimes">Activation lifetimes</a><a href="#engram-traffic">Engram buffers</a><a href="#sources">Sources</a>
+          ><a href="#lifetimes">Activation lifetimes</a><a href="#engram-traffic">Engram buffers</a><a href="#fit">Fit test</a
+          ><a href="#sources">Sources</a>
         </nav>
       </header>
       <main id="main" tabindex="-1">
         <section id="memory" class="flash-study">
           <div class="eyebrow">State and placement</div>
-          <h2>How many GB300s does Flash need?</h2>
+          <h2>Why start with 64 GB300s?</h2>
           <p class="section-lede">
-            Start with <strong>64 GPUs</strong>. The released text checkpoint completed
-            <a
-              href="https://github.com/pytorch/torchtitan/blob/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/models/deepseek_v4_1/README.md#validation"
-              >100 training steps at FSDP64 and EP64</a
-            >. The calculator uses that GPU count with an illustrative batch of 4,194,304 tokens. To change the batch or split the model, we need to
-            know which rank runs out of room first.
+            A token visits six of 384 routed experts per layer and reads just 48 Engram rows. Training still needs space for every expert and row.
+            With FP32 AdamW, even a perfect split across 32 GPUs takes <strong>348.5 GiB per GPU</strong> for model state alone. On 64 GPUs that falls
+            to <strong>174.3 GiB</strong>, leaving room for activations and working buffers.
+          </p>
+          <h3 id="optimizer-state">Turn parameters into bytes</h3>
+          <p>
+            AdamW needs four FP32 values per parameter in this model. The weight, gradient and two moments occupy <strong>16 bytes</strong>. The FP32
+            weight serves as the master copy. We count temporary BF16 weights separately.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <caption class="sr-only">
+                Text model state with FP32 AdamW and 64 equal shards
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Group</th>
+                  <th scope="col">Parameters</th>
+                  <th scope="col">GiB / GPU at 64</th>
+                  <th scope="col">How the GPU uses it</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Routed experts</td>
+                  <td>543.58B</td>
+                  <td>126.56</td>
+                  <td>Each GPU runs its assigned experts on tokens routed to it.</td>
+                </tr>
+                <tr>
+                  <td>Engram tables</td>
+                  <td>196.61B</td>
+                  <td>45.78</td>
+                  <td>Owners exchange row IDs, vectors and gradients.</td>
+                </tr>
+                <tr>
+                  <td>Dense weights</td>
+                  <td>8.30B</td>
+                  <td>1.93</td>
+                  <td>Each GPU gathers attention, shared expert and other dense weights for its layers.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="note">
+            The text model has 748,494,654,064 logical parameters. Rounding both tables up to multiples of 1,024 rows adds 441,856 elements. At 64
+            GPUs the average is 748,495,095,920 &times; 16 / (64 &times; 2<sup>30</sup>) GiB.
+          </p>
+          <p>
+            <a href="./deepseek-v4-1-flash.html#optimizers">DeepSeek's reported optimizer assignment</a> uses Muon for backbone matrices and momentum
+            with Sinkhorn balancing for Engram tables, token embeddings and the output head. With one FP32 momentum buffer, these need
+            <strong>12 bytes per matrix element</strong>. Vectors and scalars keep 16 bytes with AdamW. The average drops to 130.7 GiB on 64 GPUs,
+            before any extra workspace for matrix updates.
+          </p>
+          <h3>Find the GPU with the largest share</h3>
+          <p>
+            Pipeline parallelism (PP) splits layers across ranks. Each pipeline rank has a data parallel (DP) group of <strong>P = GPUs / PP</strong>
+            owners. Fully sharded data parallelism (FSDP) splits dense state across P. Expert parallelism (EP) assigns each GPU a 1 / EP share of the
+            experts. FSDP shards that share across P / EP GPUs. Engram splits rows among GPUs assigned to the table's layer.
           </p>
           <div class="flash-example">
             <div>
               <h3>Where the two tables land</h3>
               <p>
-                With no pipeline, 64 owners divide both Engram tables. Each GPU carries <strong>45.78 GiB</strong> of their training state. Split the
-                40 layers in half and both tables, at L2 and L15, stay in the encoder. Now only 32 GPUs share them. The encoder's table state doubles
-                to <strong>91.56 GiB</strong> per GPU. The decoder holds none.
+                Split 40 layers in half. Each rank gets half the experts and half the owners, so expert state stays at 126.56 GiB per GPU. Both
+                tables, at L2 and L15, land on rank 0. Its 32 owners now carry <strong>91.56 GiB each</strong> in table state.
               </p>
               <p>
-                Interleave two chunks per rank and the two tables land on different ranks. That restores the even split, at the cost of more live
-                microbatches. Select both PP2 rows below to follow the change.
+                Interleave two chunks per rank (V2) and the tables land on different ranks. Each GPU is back to 45.78 GiB of table state. The tradeoff
+                is a longer wait for some backward passes, so more checkpoints can stay live at once.
               </p>
             </div>
             <figure aria-label="Engram training state per GPU for 64 GPUs, in GiB. A contiguous PP2 split puts both tables on rank zero.">
-              <figcaption class="label">Engram state per GPU &middot; 64 GB300s</figcaption>
+              <figcaption class="label">Engram state per GPU &middot; 64 GB300s &middot; AdamW</figcaption>
               <div class="flash-placement">
                 <span>FSDP64</span><span><b>L2</b><b>L15</b></span
                 ><strong>45.78 GiB</strong>
@@ -100,29 +154,10 @@
               </div>
             </figure>
           </div>
-          <h3 id="optimizer-state">Why this calculator uses 16 bytes per parameter</h3>
           <p>
-            The <a href="https://github.com/pytorch/torchtitan/pull/5788">TorchTitan text run</a> used AdamW. The calculator follows TorchTitan's
-            <a href="https://github.com/pytorch/torchtitan/blob/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/config/configs.py#L99-L128"
-              >default precision</a
-            >
-            and
-            <a
-              href="https://github.com/pytorch/torchtitan/blob/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/components/optim/optimizer.py#L179-L195"
-              >AdamW settings</a
-            >. Each weight, gradient and two moment values occupy four bytes apiece. The run summary leaves moment precision unspecified. DeepSeek's
-            <a href="./deepseek-v4-1-flash.html#optimizers">pretraining optimizers in Model</a> use just one momentum buffer for Muon and Sinkhorn
-            updates, so their state budget differs.
-          </p>
-          <p>
-            The text model has 748,494,654,064 parameters. Rounding the two tables up to multiples of 1,024 rows adds 441,856 parameters. At 16 bytes
-            per parameter, the total is <strong>10.89 TiB</strong>. The ideal average is 348.5 GiB on 32 GPUs or 174.3 GiB on 64, before gathering
-            weights or retaining activations.
-          </p>
-          <p>
-            Use pipeline parallelism (PP) to split layers into stages. Each stage has its own data parallel (DP) group. Fully sharded data parallelism
-            (FSDP) divides model state within the group, and expert parallelism (EP) sends tokens to the GPUs that own their experts. We keep both
-            tensor and context parallelism at one.
+            Compare the two PP2 layouts below. Each GPU processes <strong>M = tokens per update / (P &times; tokens per local microbatch)</strong>
+            microbatches. At the default 4,194,304 tokens per update and 4,096 per microbatch, M is 16 without a pipeline and 32 with PP2. Tensor and
+            context parallelism stay at one.
           </p>
           <div class="flash-lab card" id="recipes">
             <div class="flash-heading">
@@ -156,10 +191,9 @@
               </table>
             </div>
             <p class="note">
-              Each row uses the same update size. 1F1B alternates one forward with one backward after warmup. V2 interleaves two chunks per rank.
-              Choose a layout to inspect it below. “Compare all” shows the fastest policy within both GPU and host budgets. When none fit, it shows
-              the lowest GPU budget. The GPU margin is the space left after setting aside the reserve.
-              <a href="./deepseek-v4-1-flash-roofline.html#update">Time this layout in Roofline &rarr;</a>
+              Select a layout to inspect its ranks. “Compare all” shows the fastest modeled policy that fits both budgets for each layout. If all
+              policies fail, it shows the smallest GPU estimate. The GPU margin is the space left after setting aside the reserve.
+              <a href="./deepseek-v4-1-flash-roofline.html#update">Time the selected layout in Roofline &rarr;</a>
             </p>
             <noscript>Turn on JavaScript to compare layouts. The worked examples use the fixed shapes given in the text.</noscript>
           </div>
@@ -173,41 +207,33 @@
           <div id="flash-ranks" class="flash-ranks"></div>
           <div class="flash-split">
             <div>
-              <h3>What stays on this GPU?</h3>
+              <h3>What fills this GPU?</h3>
               <div id="flash-memory-bars" class="flash-bars"></div>
               <p class="note" id="flash-rank-note"></p>
             </div>
             <div>
-              <h3>What can we trade for memory?</h3>
+              <h3>How does checkpointing change the peak?</h3>
               <div id="flash-policies"></div>
-              <p class="note">
-                All three policies replay the block's matrix multiplies. Retaining expert dispatch and combine avoids two exchanges. Offloading moves
-                interior residual inputs to host memory and back. Chunk inputs stay on the device.
-              </p>
+              <p class="note">The bars show one rank. The policy comparison shows the highest GPU and host usage across all ranks.</p>
             </div>
           </div>
+          <h3>Why gathered weights cost extra</h3>
+          <p>
+            For D dense and E routed parameters on a pipeline rank, each GPU stores (D + E) / P elements between updates. To run the layers, it needs
+            the dense matrices and its assigned experts, or <strong>D + E / EP</strong> elements. Increasing EP gives each GPU fewer experts to gather
+            while the sharded state stays fixed.
+          </p>
           <details>
-            <summary>Reproduce the per-rank memory estimate</summary>
+            <summary>Reproduce the weight and gradient allowance</summary>
             <p>
-              Let D be dense parameters, E all routed weights, and U padded Engram elements in a rank's layers. With P = GPUs / PP owners, the state
-              after reduction is 16(D + E + U) / P bytes. EP partitions the experts first, then expert FSDP shards each slice over P / EP. A BF16 view
-              gathers D + E / EP elements with selected projections preserved in FP32. Engram stays on its owners.
+              Count two bytes per gathered element, four for projections that stay in FP32, and four per unreduced gradient. Without PP the model
+              budgets the two largest units at once to allow for prefetch. Each layer, the embedding and the final norm with output head count as
+              units.
             </p>
             <p>
-              Without PP, allow two large units in flight, each with a compute view and unreduced FP32 gradients. Under PP, retain the stage's compute
-              views and replace reduced dense and expert gradient shards with full local gradients until the schedule ends. The model uses ideal shard
-              division. Padding other than Engram and uneven expert traffic can raise the peak.
-            </p>
-            <p>
-              The simulator adds a chunk's saved bytes at forward and releases them at backward. Each block keeps four BF16 streams, four FP32 mix
-              coefficients and six routing IDs per token. Count each shared KV pool, selection and candidate array once inside a chunk. Keeping EP
-              transfers adds two BF16 [6T, 5120] arrays and the combined [T, 5120] output per layer. Offload stages two residual buffers.
-            </p>
-            <p>
-              The transient allowance takes the largest of a layer's Q, output, KV, statistics and selected index keys together, routed input/output
-              with gate, up and product, or the Engram gradient exchange. Each side of that exchange holds a BF16 buffer while the owner casts its
-              gradients to FP32. The reserve is additional. Different buffers can overlap. Check the busiest rank with a profiler before committing to
-              a run.
+              With PP, the model keeps the whole stage's compute weights through the microbatches. Replace the dense and expert gradient shards
+              already in state with full local gradients until reduction. That adds 4 &times; (D + E / EP &minus; (D + E) / P) bytes on top of the
+              gathered weights. Engram rows stay sharded in both cases.
             </p>
           </details>
         </section>
@@ -215,15 +241,21 @@
           <div class="eyebrow">Activation lifetimes</div>
           <h2>When can this rank free a checkpoint?</h2>
           <p class="section-lede">
-            At 4,096 tokens, four BF16 streams of width 5,120 take 160 MiB per layer. That adds up to 6.25 GiB across 40 layers for one microbatch. A
-            pipeline rank can start the next microbatch while it waits for gradients. Follow a forward in the
-            <a href="#recipes">selected layout</a> to see how long its inputs stay live.
+            A checkpoint holds the inputs needed to replay a chunk in backward. With four residual streams of width 5,120, one layer saves
+            <strong>4,096 tokens &times; 4 &times; 5,120 &times; 2 bytes = 160 MiB</strong> of BF16 residuals. To get the peak, count how many
+            forwards are still waiting for their matching backward.
+          </p>
+          <p>
+            After warmup, 1F1B alternates one forward with one backward. At the default batch size, rank 0 of PP2 can have two forwards waiting, each
+            covering 20 layers. With V2 it can have three forwards waiting for one 10-layer chunk and two for the other. That takes the residuals
+            alone from 6.25 to 7.81 GiB. Select <strong>Replay blocks</strong> in the <a href="#recipes">calculator</a> and follow a checkpoint from
+            creation to release.
           </p>
           <div class="flash-lab card">
             <div class="flash-heading">
               <div>
                 <span class="label" id="life-layout"></span>
-                <h3>Saved activations through one update</h3>
+                <h3>Checkpoints and pending sends through one update</h3>
               </div>
               <label
                 >Rank to trace
@@ -231,8 +263,8 @@
               ></label>
             </div>
             <div class="flash-legend">
-              <span><i class="life-gpu"></i> GPU</span>
-              <span id="life-host-key"><i class="life-host"></i> Host</span>
+              <span><i class="life-gpu"></i> GPU checkpoints + pending sends</span>
+              <span id="life-host-key"><i class="life-host"></i> Host allocation</span>
               <span><i class="life-span"></i> Selected checkpoint lifetime</span>
               <span id="life-scale"></span>
             </div>
@@ -259,11 +291,11 @@
               </div>
               <table class="life-tensors">
                 <caption class="sr-only">
-                  Activation bytes for the selected action and totals still live across this rank after the action
+                  Checkpoint payloads for the selected action and all live checkpoints on this rank
                 </caption>
                 <thead>
                   <tr>
-                    <th scope="col">Saved tensors</th>
+                    <th scope="col">Payload</th>
                     <th scope="col" id="life-delta"></th>
                     <th scope="col">Live on rank</th>
                   </tr>
@@ -273,57 +305,131 @@
             </div>
             <p id="life-budget" class="note"></p>
           </div>
+          <h3>What survives until backward?</h3>
           <p>
-            A recipe fits when every rank stays within both budgets. Add the GPU activation peak to the state, working buffers, metadata and reserve.
-            Check host offload separately because its peak can occur at a different action. Both the analytical and calibrated estimates in
-            <a href="./deepseek-v4-1-flash-roofline.html#recipes">Roofline</a> rank recipes that pass this test. Changing the timing calibration
-            leaves the checkpoint policy and memory budgets in place.
+            <strong>Replay blocks</strong> saves each layer's input streams, four FP32 mixing coefficients and six 64-bit expert IDs per token. Layers
+            can share attention keys, index keys, selected IDs, scores and candidates. Count each shared array once within a chunk. A pipeline
+            boundary gives the receiving chunk its own copy.
+          </p>
+          <p>
+            <strong>Keep EP data</strong> saves two BF16 arrays of shape [6T, 5120] and the combined output [T, 5120] per layer, where T is the local
+            microbatch size in tokens. At T = 4,096 that costs an extra 520 MiB per layer. Backward can skip two expert exchanges. All three policies
+            replay the block's matrix multiplies.
+          </p>
+          <p>
+            <strong>Offload inputs</strong> moves the interior BF16 streams to host memory and brings them back for replay. Each chunk keeps its first
+            input on the GPU and the rank budgets two staging buffers. A 160 MiB transfer needs 256 MiB of pinned storage if the allocator rounds each
+            request up to a power of two.
           </p>
           <details>
-            <summary>Use the fit test in a recipe search</summary>
+            <summary>How can host allocation and attention indices change the peak?</summary>
             <p>
-              Call <code>rank(config)</code> from the <a href="./deepseek-v4-1-flash-roofline.html#harness">recipe harness</a> with
-              <code>policy</code> set to <code>auto</code>. At 64 GPUs with the default batch, six recipes fit across two layouts. Each output row
-              gives peak <code>gpuBytes</code> and <code>hostBytes</code> per GPU. Keep rows with <code>fits</code> set to true. For the rest,
-              <code>violations</code> lists every rank that exceeds a budget and the excess in bytes.
+              Exact allocation assumes one shared host pool sized for the largest simultaneous payload. With rounding, each chunk keeps its own pool
+              at the largest size it ever needed. Sum those capacities on the rank, even if different chunks peak at different times. At 65,536 tokens
+              without PP, 39 interior layer inputs move 97.5 GiB each way and occupy 156 GiB with rounding.
             </p>
             <p>
-              To reproduce a result, pass the row's <code>recipe</code> to <code>evaluateRecipe</code> in the
-              <a href="./deepseek-v4-1-flash-training.js">shared model</a>. Check <code>ranks</code> for each memory category. The effective expert
-              degree is <code>ep</code> on the result. The recipe's <code>ep</code> sets an upper bound.
+              For one 65,536-token document, the <a href="./deepseek-v4-1-flash.html#csa2">decoder search</a> can keep 2,048 candidate blocks of eight
+              positions per token. Storing all positions as 32-bit integers costs 4 GiB per array. Storing only block IDs costs 512 MiB. The consumer
+              must reconstruct positions and apply the causal mask. An unrestricted search drops this candidate array and scores the whole pool again.
+              That changes which positions the search can select.
             </p>
           </details>
         </section>
         <section id="engram-traffic" class="flash-study">
           <div class="eyebrow">Engram buffers</div>
-          <h2>How far do 48 rows travel?</h2>
+          <h2>Why can a 48 MiB lookup need a 256 MiB buffer?</h2>
           <p>
-            Each <a href="./deepseek-v4-1-flash.html#engram">Engram module</a> reads 24 rows of width 256 per token. The two modules together return
-            24 KiB per token in BF16. TorchTitan deduplicates addresses and reserves equal slots for every owner so all-to-all shapes stay fixed.
-            Empty slots travel too.
+            Each <a href="./deepseek-v4-1-flash.html#engram">Engram table</a> returns 24 rows of width 256 per token. At 4,096 tokens, that's 4,096
+            &times; 24 &times; 256 &times; 2 bytes = <strong>48 MiB</strong> of useful BF16 vectors per table. The exchange needs room for the busiest
+            owner.
+          </p>
+          <p>
+            With 64 owners, some shards straddle two hash heads. Each head can request 4,096 distinct rows from that shard, so fixed slots allow 8,192
+            rows per owner. Across all 64 owners that takes <strong>256 MiB</strong>, including local slots. A perfectly balanced exchange would need
+            just 1,536 slots per owner.
           </p>
           <div class="flash-lookup card" id="flash-lookup"></div>
-          <p class="note">
-            For a microbatch of T tokens, sum min(T, overlapping rows) across the 24 hash heads for each owner. The largest sum gives C, the slots per
-            owner. Each requester sends C + 1 int64 values per peer including a validity flag. Before the schedule starts, every stage prepares both
-            tables' IDs for all M microbatches. Each table keeps M &times; (P &times; C + 48T) int64 values for local row IDs, hashes and inverse
-            indices on each of P owners. A stage with an Engram layer exchanges vectors for forward, replay and gradients. The lookup returns sparse
-            data while AdamW updates a dense local shard. The
-            <a href="./qwen3-8-flash-next-memory.html#ownership">Flash-Next PLE example</a> uses the same ownership idea.
+          <h3>Follow the gradient back to its row</h3>
+          <p>
+            During backward, two BF16 exchange buffers can coexist with an FP32 copy for accumulation. A 256 MiB buffer then implies
+            <strong>1 GiB</strong> of working memory. Direct accumulation writes into the owner's existing FP32 gradient. If each microbatch
+            materializes a dense gradient before adding it to a previous one, allow another <strong>5.72 GiB</strong> for the L2 table at 64 owners.
           </p>
-          <div class="flash-validation">
-            <h3>What to check on hardware</h3>
+          <details>
+            <summary>Derive the exchange and metadata sizes</summary>
             <p>
-              An <a href="https://github.com/pytorch/torchtitan/pull/5788">earlier TorchTitan run</a> reported <strong>195 GiB per GPU</strong>
-              at steps 30, 60 and 100. It used eager execution, full activation recomputation, AdamW, FSDP64 and EP64 with 4,096 C4 tokens per rank.
-              The document lengths and memory metric are unspecified. Treat this as a
-              <a href="./deepseek-v4-1-flash-roofline.html#reference">historical reference</a> and keep the measured figure separate from the fit
-              test.
+              For fixed slots, merge duplicate requests. For each owner, sum min(T, rows shared with this owner) across all 24 hash heads. The largest
+              sum sets the slot count C for every owner. Empty slots travel too. The balanced ideal divides 24T requests evenly among P owners and
+              rounds up, with no deduplication.
             </p>
             <p>
-              Measure allocated and total device memory after the optimizer has initialized. Check both table owners and the rank with the most
-              unfinished forwards. If you offload activations, check host memory at the same point. Use the measured reserve in the calculator, then
-              <a href="./deepseek-v4-1-flash-roofline.html#recipes">compare the layouts that fit</a>.
+              One requester sends C row IDs and a flag to each peer, all 64-bit. One BF16 vector buffer occupies P &times; C &times; 256 &times; 2
+              bytes. Only P &minus; 1 peers send remote responses. The model prepares both tables' requests for all M microbatches on every stage,
+              keeping 8M &times; (PC + 48T) bytes per table for local row IDs, hashes and inverse indices.
+            </p>
+          </details>
+        </section>
+        <section class="flash-study" id="fit">
+          <div class="eyebrow">Fit test</div>
+          <h2>Which recipes reach Roofline?</h2>
+          <p class="section-lede">
+            Every rank must fit in high-bandwidth memory (HBM) and stay within its share of host memory. Check both peaks independently. They can
+            occur on different ranks or at different points in the update.
+          </p>
+          <p class="flash-math">
+            HBM per rank = sharded state + gathered weights and extra gradients + peak of checkpoints and pending sends + metadata + working buffers +
+            reserve
+          </p>
+          <p>
+            Return to the default 64 GPUs. With a contiguous PP2 split, rank 0 needs 220.1 GiB of state, 39.5 GiB of gathered weights and extra
+            gradients, and a 24 GiB reserve. That's already above 276.6 GiB before saving a single activation. Changing the checkpoint policy alone
+            cannot close this gap. Interleaving the layers moves 45.78 GiB of table state off that rank.
+          </p>
+          <p>
+            The lifetime chart follows one simulated schedule. The total conservatively adds category peaks that may occur at different times. Within
+            the active layer, it takes the largest modeled workspace among attention, expert computation and Engram exchange. Actual kernels can
+            overlap buffers or fuse operations, so a narrow margin deserves a measurement.
+          </p>
+          <details>
+            <summary>What can move the peak on hardware?</summary>
+            <p>
+              The attention estimate groups queries, output, KV, statistics and selected index keys. The expert estimate groups routed inputs and
+              outputs with gate, up and product tensors. Both assume balanced work. Check for uneven routing, padding, unfused operations and
+              optimizer workspace. The reserve also covers allocator fragmentation and runtime buffers.
+            </p>
+            <p>
+              With streamed pipeline sends, the model assumes the reserve covers buffers until each transfer completes. If the sender keeps backward
+              packets until the end of the update, count them explicitly. Their cost grows with the number of microbatches even when the peak count of
+              live checkpoints stays fixed.
+            </p>
+          </details>
+          <details>
+            <summary>Use the fit test in a recipe search</summary>
+            <p>
+              Call <code>rank(config)</code> in the <a href="./deepseek-v4-1-flash-roofline.html#harness">recipe harness</a> with
+              <code>policy</code> set to <code>auto</code> to evaluate every layout and checkpoint policy. Keep rows with <code>fits</code> set to
+              true. Use <code>gpuHeadroomBytes</code> and <code>hostHeadroomBytes</code> to flag narrow margins. For rejected recipes,
+              <code>violations</code>
+              identifies each rank, resource and excess in bytes.
+            </p>
+            <p>
+              To reproduce a result, pass <code>row.recipe</code> to <code>evaluateRecipe</code> in the
+              <a href="./deepseek-v4-1-flash-training.js?v=study-2">shared calculator</a>. Inspect <code>ranks</code> for the breakdown. The recipe
+              sets a maximum EP degree. The result's <code>ep</code> gives the degree the layout actually uses.
+            </p>
+          </details>
+          <div class="flash-validation">
+            <h3>Verify the closest calls</h3>
+            <p>
+              After optimizer initialization, measure a full update on the table owners and the ranks with the most unfinished forwards. Record peak
+              allocated and total device memory separately. For offload, measure the pinned host pool too. Adjust the reserve to account for
+              unexplained usage, then repeat the fit test.
+            </p>
+            <p>
+              <a href="./deepseek-v4-1-flash-roofline.html#recipes">Compare the surviving recipes in Roofline &rarr;</a>
+              The analytical and calibrated rankings use the same memory test. Timing measurements can change the ranking while the recipe's memory
+              budget stays fixed.
             </p>
           </div>
         </section>
@@ -332,28 +438,22 @@
           <h2>Sources and assumptions</h2>
           <ol>
             <li>
-              The
-              <a href="https://github.com/pytorch/torchtitan/tree/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/models/deepseek_v4_1"
-                >TorchTitan text model</a
-              >
-              supplies the layer shapes, attention work and pipeline boundary contract. The
-              <a
-                href="https://github.com/pytorch/torchtitan/blob/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/models/common/ROW_SHARDED_EMBEDDING.md"
-                >row lookup</a
-              >
-              specifies the fixed request slots. The <a href="./deepseek-v4-1-flash-training.js">calculator</a> combines the
-              <a href="./deepseek-v4-1-flash-shapes.js">matrix shapes</a> with a <a href="./deepseek-v4-1-flash-schedule.js">1F1B simulation</a>.
+              DeepSeek's <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/config.json">released configuration</a> and
+              <a href="https://arxiv.org/html/2609.19969v1#S2">technical report, &sect;2</a> describe the model.
+              <a href="https://arxiv.org/html/2609.19969v1#S2.SS5">Section 2.5</a> describes the optimizer assignment. The calculator assumes FP32
+              state for both optimizer choices.
+            </li>
+            <li>
+              The <a href="./deepseek-v4-1-flash-training.js?v=study-2">calculator</a> combines
+              <a href="./deepseek-v4-1-flash-shapes.js?v=study-2">matrix shapes</a> and a
+              <a href="./deepseek-v4-1-flash-schedule.js?v=study-2">1F1B simulation</a>. Placement, checkpointing, exchange buffers and allocation
+              policies are modeling choices.
             </li>
             <li>
               The <a href="./kimi-k3-memory.html">K3 memory study</a> and <a href="./kimi-k3-roofline.html">K3 roofline</a> provide the accounting
               approach and practical hardware inputs.
               <a href="https://anijain2305.github.io/posts/kimi-k3-roofline/">Animesh Jain's GB300 study</a> motivates the memory screen, fixed-batch
-              comparisons, overlap assumptions and schedule model. The
-              <a
-                href="https://github.com/pytorch/torchtitan/blob/6ae0ee75ea305a6f66e1e48c11ecf47796e36c78/torchtitan_recipes/models/qwen3_8_flash_next.py"
-                >Flash-Next recipe</a
-              >
-              illustrates packed 4K documents and row ownership on a different model.
+              comparisons, overlap assumptions and schedule model.
             </li>
           </ol>
           <nav class="series-footer" aria-label="Adjacent DeepSeek V4.1 Flash studies">

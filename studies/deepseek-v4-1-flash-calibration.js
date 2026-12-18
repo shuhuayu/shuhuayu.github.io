@@ -9,7 +9,21 @@
     overlap: "FSDP contention",
     optimizer: "Optimizer",
   };
-  const scope = ["world", "domain", "ep", "context", "docs", "batch"];
+  const scope = [
+    "world",
+    "domain",
+    "ep",
+    "context",
+    "docs",
+    "batch",
+    "optimizer",
+    "exchange",
+    "gradient",
+    "candidates",
+    "tiles",
+    "hostPool",
+    "sends",
+  ];
   const key = (family, name) => family + " / " + name;
   const id = (x) => `PP${x.pp} V${x.vp} · ${x.policy}`;
 
@@ -32,7 +46,7 @@
       entries.set(key("step", name), { family: "step", name, unit: "s", analytical: x.seconds, value: null });
     }
     const workload = Object.fromEntries(scope.map((k) => [k, study.config[k]]));
-    return { schema: "deepseek-v4.1-flash/1", workload, source: "", entries: Array.from(entries.values()) };
+    return { schema: "deepseek-v4.1-flash/2", workload, source: "", entries: Array.from(entries.values()) };
   }
 
   function matches(config, profile) {
@@ -41,7 +55,8 @@
 
   function validate(catalog, profile) {
     if (!profile || profile.schema !== catalog.schema || !Array.isArray(profile.entries)) throw new Error("Choose a Flash timing template.");
-    if (!matches(catalog.workload, profile)) throw new Error("Workload mismatch. Check GPUs, domain, EP cap, document size, packing and batch.");
+    if (!matches(catalog.workload, profile))
+      throw new Error("Workload mismatch. Check the hardware layout, batch, document size and execution settings.");
     const expected = new Map(catalog.entries.map((e) => [key(e.family, e.name), e]));
     const values = new Map();
     for (const record of profile.entries) {
@@ -141,6 +156,8 @@
           violations,
           gpuBytes: x.peak.bytes,
           hostBytes: x.hostPeak,
+          gpuHeadroomBytes: c.capacity * 2 ** 30 - x.peak.bytes,
+          hostHeadroomBytes: c.host * 2 ** 30 - x.hostPeak,
           analyticalRank,
           analyticalSeconds: x.fits ? x.seconds : null,
           calibratedRank,

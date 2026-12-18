@@ -1,6 +1,6 @@
 (() => {
   const training = window.DeepSeekV41Training;
-  const { layers } = window.DeepSeekV41Shapes;
+  const { layers, stateBytes } = window.DeepSeekV41Shapes;
   const { experts, activeExperts } = window.DeepSeekV41.spec;
   const { config, layout } = window.DeepSeekV41Series.recipe();
   const { candidates } = training.compare(config);
@@ -15,9 +15,14 @@
   const forward = (g) => 2 * g.groups * g.m * g.k * g.n;
 
   const policies = { retain: "Keep EP data", replay: "Replay blocks", offload: "Offload inputs" };
+  const mixed = config.optimizer === "mixed";
+  const state = mixed ? "12 bytes per matrix or table parameter and 16 per remaining parameter" : "16 bytes per parameter";
+  const searchModes = { full: "Unrestricted Reindex search", positions: "Candidate positions", blocks: "Candidate block IDs" };
   local("recipe").textContent =
+    `BF16 with FP32 state · ${mixed ? "Muon, Sinkhorn and AdamW" : "AdamW"} · ` +
     `${config.world} GB300s · PP${pp}${vp === 1 ? "" : " / V" + vp} · FSDP${dp} · EP${ep} · ${policies[policy]} · ` +
-    `${config.docs} doc${config.docs === 1 ? "" : "s"} × ${number(config.context)} tokens per local microbatch` +
+    `${config.docs} doc${config.docs === 1 ? "" : "s"} × ${number(config.context)} tokens per local microbatch · ` +
+    `${searchModes[config.candidates]} · ${config.tiles} decoder search` +
     (recipe.fits ? "" : " · Exceeds the memory budget");
 
   function renderProjection() {
@@ -31,7 +36,7 @@
     local("intensity").textContent =
       (op.routed ? `With balanced routing each expert gets ${number(tokens)} × ${activeExperts} × ${ep} ÷ ${experts} = ${number(m)} rows. ` : "") +
       `The forward pass takes ${flops(forward(g))}. One read per input and weight and one write per output give ` +
-      `${size(bytes)} of HBM traffic, or ${number(g.intensity)} FLOP/byte. The model predicts a ${g.bandwidth ? "bandwidth" : "compute"} limit.`;
+      `${size(bytes)} of HBM traffic, or ${number(g.intensity)} FLOP/byte. The roofline predicts a ${g.bandwidth ? "bandwidth" : "compute"} limit.`;
   }
 
   function renderLayer() {
@@ -43,12 +48,12 @@
     renderProjection();
 
     const chunk = recipe.ranks.flatMap((r) => r.owned).find((x) => layer.number >= x.first && layer.number <= x.last);
-    const packet = training.packet(layer, tokens, config.context);
-    const a = training.attention(layer, config.context);
+    const packet = training.packet(layer, tokens, config.context, config.candidates);
+    const a = training.attention(layer, config.context, config.candidates, config.tiles);
     // One forward, one replay, a weight gradient and (except for detached inputs) an input gradient.
     const matrix = layer.gemms.reduce((total, op) => total + forward(training.gemm(op, tokens, ep, config)) * (op.detached ? 3 : 4), 0);
     local("title").textContent = `L${layer.number} · PP rank ${chunk.rank} · one training microbatch`;
-    local("state").textContent = size((16 * (layer.dense + layer.routed + layer.table)) / dp);
+    local("state").textContent = size(stateBytes(config.optimizer, layer) / dp);
     local("matrix").textContent = flops(matrix);
     local("attention").textContent = flops(tokens * (a.bfForward + a.fpForward + a.bfBackward + a.fpBackward));
     local("expert").textContent = size(recipe.epBytes * recipe.exchanges);
@@ -61,8 +66,8 @@
           ? `The pipeline sends ${transfer} after L${layer.number}.`
           : `L${layer.number + 1} runs on the same rank. A pipeline split here would transfer ${transfer}.`;
     local("traffic").textContent =
-      `At 16 bytes per parameter with AdamW, each GPU holds 1/${dp} of this layer's state. Work includes backward and replay. ` +
-      `Expert traffic covers ${recipe.exchanges} exchanges of ${size(recipe.epBytes)} each. ` +
+      `Each GPU on this pipeline rank holds 1/${dp} of the layer’s state at ${state}. Work includes backward and replay. ` +
+      `Each GPU sends ${size(recipe.epBytes)} to peers in each of ${recipe.exchanges} expert exchanges. ` +
       boundary;
   }
 

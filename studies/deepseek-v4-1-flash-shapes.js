@@ -16,7 +16,7 @@
     let table = 0;
     if (layer.hasEngram) {
       const rows = model.spec.engramRows[model.spec.engramLayers.indexOf(layer.index)];
-      // TorchTitan pads each table for equal row shards. The HF checkpoint omits the padding.
+      // Round to 1024 rows so all candidate owner counts give equal shards.
       table = Math.ceil(rows / 1024) * 1024 * model.spec.engramHeadDim;
       small += 2 * hcCopies * dim;
       add("Engram keys and value", engram.moduleInput, (hcCopies + 1) * dim);
@@ -47,14 +47,23 @@
     add("Routed down", expertDim, dim, bank);
 
     const weights = (routed) => gemms.reduce((sum, g) => sum + (g.routed === routed ? g.groups * g.k * g.n : 0), 0);
-    return { ...layer, dense: weights(false) + small, routed: weights(true), table, gemms };
+    return { ...layer, dense: weights(false) + small, small, routed: weights(true), table, gemms };
   }
 
   const layers = model.layers.map(layerShapes);
   const backbone = layers.reduce((sum, layer) => sum + layer.dense + layer.routed, 2 * embedding + finalNorm);
   const totalParams = layers.reduce((sum, layer) => sum + layer.table, backbone);
   const logicalParams = backbone + engram.tableParams;
-  const api = { layers, embedding, finalNorm, totalParams, logicalParams };
+  const smallParams = layers.reduce((sum, layer) => sum + layer.small, finalNorm);
+
+  // FP32 parameter and gradient, plus one momentum for matrices under the mixed assignment.
+  function stateBytes(optimizer, layer) {
+    const params = layer ? layer.dense + layer.routed + layer.table : totalParams;
+    const small = layer ? layer.small : smallParams;
+    return optimizer === "mixed" ? 12 * params + 4 * small : 16 * params;
+  }
+
+  const api = { layers, embedding, finalNorm, totalParams, logicalParams, stateBytes };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.DeepSeekV41Shapes = api;
 })(typeof globalThis === "object" ? globalThis : this);
