@@ -2,6 +2,9 @@
   const training = window.DeepSeekV41Training;
   const shapes = window.DeepSeekV41Shapes;
   const $ = (id) => document.getElementById("flash-" + id);
+  const isMemory = Boolean($("ranks"));
+  const sibling = isMemory ? "roofline" : "memory";
+  const recipeLinks = document.querySelectorAll(`a[href^="./deepseek-v4-1-flash-${sibling}.html"]`);
   const form = $("config");
   const fields = form.elements;
   const number = (x, digits = 0) => x.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -41,8 +44,68 @@
     scale: { world: 512, context: 8192, docs: 1, batch: 2 ** 25 },
     long: { world: 512, context: 65536, docs: 1, batch: 2 ** 25 },
   };
-  const mirrors = { gpus: "world", overlap: "overlap" };
+  const mirrors = isMemory ? {} : { gpus: "world", overlap: "overlap" };
   let study, selected;
+
+  function recipeControls() {
+    const choices = (name, label, values) => {
+      const items = Array.isArray(values) ? values.map((n) => [n, number(n)]) : Object.entries(values);
+      return `<label>${label}<select name="${name}">${items
+        .map(([v, text]) => `<option value="${v}"${v === training.defaults[name] ? " selected" : ""}>${text}</option>`)
+        .join("")}</select></label>`;
+    };
+    const hardware = (name, label) =>
+      `<label>${label}<input name="${name}" type="number" min="${name === "host" || name === "reserve" ? 0 : 1}"
+        ${name === "capacity" ? 'max="288"' : ""} step="any" value="${training.defaults[name]}" required /></label>`;
+    form.innerHTML = `<div class="flash-presets" role="group" aria-label="Training scenarios">
+      <button type="button" data-flash-case="small">32 GPUs · state alone</button>
+      <button type="button" data-flash-case="packed">Four packed 4K docs</button>
+      <button type="button" data-flash-case="scale">512 GPUs · 8K</button>
+      <button type="button" data-flash-case="long">512 GPUs · 64K</button>
+    </div>
+    <div class="flash-fields">
+      ${choices("world", "GB300 GPUs", [32, 64, 128, 256, 512])}
+      ${choices("context", "Tokens / document", [4096, 8192, 16384, 32768, 65536])}
+      ${choices("docs", "Docs / microbatch", [1, 2, 4])}
+      ${choices("batch", "Tokens / update", [262144, 2097152, 4194304, 8388608, 16777216, 33554432])}
+      ${choices("ep", "Maximum EP", [8, 16, 32, 64])}
+      ${choices("policy", "Checkpoint policy", { auto: "Compare all", ...policies })}
+      ${choices("overlap", "FSDP overlap", { ideal: "Ideal", stress: "With contention", serial: "Serialized" })}
+      ${choices("domain", "GPUs / NVLink domain", [64, 8])}
+    </div>
+    <details><summary>Hardware rates and memory allowances</summary>
+    <div class="flash-fields">
+      ${hardware("capacity", "Usable HBM · GiB")}
+      ${hardware("reserve", "Reserve · GiB")}
+      ${hardware("host", "Host / GPU · GiB")}
+      ${hardware("c2c", "Host link · GB/s")}
+      ${hardware("bf16", "BF16 · TFLOP/s")}
+      ${hardware("fp32", "FP32 · TFLOP/s")}
+      ${hardware("hbm", "HBM · TB/s")}
+      ${hardware("nvlink", "NVLink · GB/s")}
+      ${hardware("nic", "Network · GB/s")}
+    </div>
+    <p class="note">Bandwidths are decimal, per GPU and one way. Storage uses binary GiB. The 276.6 GiB usable capacity follows
+      <a href="https://anijain2305.github.io/posts/kimi-k3-roofline/">Jain's GB300 example</a>. The reserve covers runtime allocations,
+      communication buffers, fragmentation and missing temporaries. Adjust it against a trace. The FP32 rate is illustrative.</p>
+    </details>`;
+  }
+
+  // Carry only the non-default settings between Memory and Roofline.
+  function linkRecipe() {
+    const params = new URLSearchParams();
+    for (const [name, value] of Object.entries(study.config)) {
+      if (value !== training.defaults[name]) params.set(name, value);
+    }
+    if (selected !== study.candidates[0]) params.set("layout", key(selected));
+    const search = params.toString();
+    for (const link of recipeLinks) link.search = search;
+    if (location.protocol === "https:" || location.protocol === "http:") {
+      const url = new URL(location.href);
+      url.search = search;
+      if (url.href !== location.href) history.replaceState(history.state, "", url);
+    }
+  }
 
   function bars(values, labels, format) {
     const max = Math.max(...values);
@@ -67,7 +130,7 @@
     const c = study.config;
     if (x.peak.bytes > c.capacity * 2 ** 30) return gib(x.peak.bytes - c.capacity * 2 ** 30) + " over";
     if (x.hostPeak > c.host * 2 ** 30) return "Host over";
-    return sec(x.seconds);
+    return isMemory ? gib(c.capacity * 2 ** 30 - x.peak.bytes) + " free" : sec(x.seconds);
   }
 
   function renderRanking() {
@@ -78,14 +141,17 @@
       (16 * shapes.totalParams) / c.world
     )} average FP32 state · ${c.capacity} GiB usable per GPU. Text only, TP1, CP1. Each GPU keeps a ${c.reserve} GiB reserve.`;
     const margin = eligible.length > 1 ? (eligible[1].seconds / top.seconds - 1) * 100 : 0;
-    $("verdict").innerHTML = top.fits
-      ? `<strong>${eligible.length} of ${candidates.length} layouts within budget.</strong> ${layout(top)} has the shortest modeled update at ${sec(
-          top.seconds
-        )}. ${
+    const summary = isMemory
+      ? `${layout(top)} leaves ${gib(
+          c.capacity * 2 ** 30 - top.peak.bytes
+        )} free on its fullest GPU after the reserve. Select a layout to see what each rank holds.`
+      : `${layout(top)} has the shortest modeled update at ${sec(top.seconds)}. ${
           eligible.length > 1
             ? `${layout(eligible[1])} takes ${number(margin, 1)}% longer. Compare them on hardware before choosing.`
             : "Test its memory headroom with a real batch."
-        }`
+        }`;
+    $("verdict").innerHTML = top.fits
+      ? `<strong>${eligible.length} of ${candidates.length} layouts within budget.</strong> ${summary}`
       : `<strong>No layout clears both budgets.</strong> ${gib(top.peak.bytes)} is the smallest device estimate. ${
           (shapes.totalParams * 16) / c.world > c.capacity * 2 ** 30
             ? "Even the evenly divided FP32 state exceeds capacity. Try more GPUs."
@@ -99,14 +165,15 @@
       <td>${x.dp} / ${x.ep}</td><td>${x.mbs}</td><td>${policies[x.policy]}</td>
       <td><div class="flash-budget"><span class="flash-track"><i style="width:${(100 * x.peak.bytes) / max}%"></i>
       <em style="left:${(100 * c.capacity * 2 ** 30) / max}%"></em></span>${gib(x.peak.bytes)}</div></td>
-      <td>${status(x)}</td><td>${x.fits ? number(x.throughput) : "&mdash;"}</td></tr>`
+      <td>${status(x)}</td><td>${isMemory ? gib(x.hostPeak) : x.fits ? number(x.throughput) : "&mdash;"}</td></tr>`
       )
       .join("");
-    options(
-      $("layout"),
-      candidates.map((x) => [key(x), layout(x)]),
-      key(top)
-    );
+    if (!isMemory)
+      options(
+        $("layout"),
+        candidates.map((x) => [key(x), layout(x)]),
+        key(top)
+      );
   }
 
   function renderRank() {
@@ -168,7 +235,7 @@
     $("time-title").textContent = `${layout(x)} · ${c.world} GB300s`;
     $("shape").textContent = `${number(c.batch)} tokens per update · ${x.dp} DP × ${x.pp} PP · EP${x.ep} × expert FSDP${x.expertFsdp} · ${
       x.mbs
-    } microbatches of ${c.docs} × ${number(c.context)} tokens · ${policies[x.policy]}.`;
+    } microbatch${x.mbs === 1 ? "" : "es"} of ${c.docs} × ${number(c.context)} tokens · ${policies[x.policy]}.`;
     const rate = x.throughput;
     $("metrics").innerHTML = metrics([
       [status(x), x.fits ? "Modeled update" : "Outside budget"],
@@ -313,19 +380,20 @@
 
   function inspect(x) {
     selected = x;
-    $("layout").value = key(x);
+    linkRecipe();
     for (const b of $("ranking").querySelectorAll("button")) {
       const active = b.dataset.layout === key(x);
       b.setAttribute("aria-pressed", active);
       b.closest("tr").classList.toggle("inspected", active);
     }
-    renderMemory(x, study.config);
+    if (isMemory) return renderMemory(x, study.config);
+    $("layout").value = key(x);
     renderCost(x, study.config);
     renderPlot();
     renderPacket();
   }
 
-  function update(keep = false) {
+  function update(layoutKey) {
     if (!form.checkValidity()) {
       $("adjust").textContent = "Enter valid hardware values. Charts still show the last valid recipe.";
       return;
@@ -352,8 +420,8 @@
     study = training.compare(c);
     renderRanking();
     const top = study.candidates[0];
-    const chosen = keep && selected ? study.candidates.find((x) => key(x) === key(selected)) : top;
-    inspect(chosen);
+    inspect(study.candidates.find((x) => key(x) === layoutKey) || top);
+    if (isMemory) return;
     const scenario = c.overlap === "ideal" ? "stress" : "ideal";
     const other = training.compare({ ...c, overlap: scenario }).candidates[0];
     const mode = { ideal: "ideal overlap", stress: "contention", serial: "serialized collectives" };
@@ -368,14 +436,22 @@
       : "Overlap changes time only. It cannot bring an over-budget layout into the ranking.";
   }
 
+  recipeControls();
+  const params = new URLSearchParams(location.search);
+  for (const name of Object.keys(training.defaults)) {
+    if (!params.has(name)) continue;
+    const field = fields[name];
+    field.value = params.get(name);
+    if (!field.value || !field.validity.valid) field.value = training.defaults[name];
+  }
   for (const [id, name] of Object.entries(mirrors)) {
     $(id).innerHTML = fields[name].innerHTML;
     $(id).addEventListener("change", () => {
       fields[name].value = $(id).value;
-      update(id === "overlap");
+      update(id === "overlap" ? key(selected) : undefined);
     });
   }
-  form.addEventListener("change", (e) => update(e.target.name === "overlap"));
+  form.addEventListener("change", (e) => update(e.target.name === "overlap" ? key(selected) : undefined));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     update();
@@ -390,20 +466,24 @@
       update();
     });
   }
-  $("layout").addEventListener("change", () => inspect(study.candidates.find((x) => key(x) === $("layout").value)));
-  $("best").addEventListener("click", () => inspect(study.candidates[0]));
   $("ranking").addEventListener("click", (e) => {
     const b = e.target.closest("[data-layout]");
     if (b) inspect(study.candidates.find((x) => key(x) === b.dataset.layout));
   });
-  $("ranks").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-rank]");
-    if (b) {
-      $("rank").value = b.dataset.rank;
-      renderRank();
-    }
-  });
-  $("rank").addEventListener("change", renderRank);
+  if (isMemory) {
+    update(params.get("layout"));
+    $("ranks").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-rank]");
+      if (b) {
+        $("rank").value = b.dataset.rank;
+        renderRank();
+      }
+    });
+    $("rank").addEventListener("change", renderRank);
+    return;
+  }
+  $("layout").addEventListener("change", () => inspect(study.candidates.find((x) => key(x) === $("layout").value)));
+  $("best").addEventListener("click", () => inspect(study.candidates[0]));
   $("cut").addEventListener("input", renderPacket);
   $("hops").addEventListener("click", (e) => {
     if (e.target.dataset.cut) {
@@ -421,7 +501,7 @@
   $("export").addEventListener("click", () => {
     const exportData = {
       scope: "Analytic text training scenarios. Excludes ViT and DSpark. Timings in seconds, storage in bytes, work in FLOP/token.",
-      source: "https://shuhuayu.github.io/studies/deepseek-v4-1-flash.html#roofline",
+      source: "https://shuhuayu.github.io/studies/deepseek-v4-1-flash-roofline.html",
       torchTitan: "a74a9d54262669c7b48aa05260a4d1b423721b9b",
       inspected: key(selected),
       ...study,
@@ -433,5 +513,5 @@
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
   renderScan();
-  update();
+  update(params.get("layout"));
 })();

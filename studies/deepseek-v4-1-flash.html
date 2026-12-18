@@ -5,28 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="Trace DeepSeek V4.1 Flash through CSA2, Engram and mHC. Compare training memory, communication and rooflines on 32 to 512 GB300 GPUs."
+      content="Trace one token through DeepSeek V4.1 Flash. Explore CSA2, shared KV, Engram, mHC and the causal encoder and decoder in an interactive architecture study."
     />
     <meta name="robots" content="noindex, follow" />
     <title>DeepSeek V4.1 Flash, one token at a time</title>
     <link rel="canonical" href="https://shuhuayu.github.io/studies/deepseek-v4-1-flash.html" />
-    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=20261217" />
+    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=series-1" />
     <link rel="stylesheet" href="./kimi-k3-series.css" />
+    <script src="./deepseek-v4-1-flash-series.js" defer></script>
     <script src="./deepseek-v4-1-flash-model.js?v=20261102" defer></script>
-    <script src="./deepseek-v4-1-flash.js?v=20261103" defer></script>
-    <script src="./deepseek-v4-1-flash-shapes.js" defer></script>
-    <script src="./deepseek-v4-1-flash-schedule.js" defer></script>
-    <script src="./deepseek-v4-1-flash-training.js" defer></script>
-    <script src="./deepseek-v4-1-flash-lab.js" defer></script>
+    <script src="./deepseek-v4-1-flash.js?v=series-1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to the study</a>
     <div class="page">
-      <nav class="series" aria-label="Page navigation">
+      <nav class="series" aria-label="DeepSeek V4.1 Flash series">
         <a href="../blogs/">Blogs</a>
-        <a href="#anatomy">01 / Architecture</a>
-        <a href="#memory">02 / Training memory</a>
-        <a href="#roofline">03 / Roofline</a>
+        <a href="./deepseek-v4-1-flash.html" aria-current="page">01 / Architecture</a>
+        <a href="./deepseek-v4-1-flash-memory.html">02 / Memory</a>
+        <a href="./deepseek-v4-1-flash-roofline.html">03 / Roofline</a>
         <div class="series-actions">
           <button class="small-button" id="theme-toggle" type="button">Dark</button>
           <button class="small-button" id="print-button" type="button">Print</button>
@@ -38,14 +35,12 @@
         <h1>DeepSeek V4.1 Flash, one token at a time</h1>
         <p class="dek">
           Follow the hidden state through a sequential transformer, then follow the memory it reads. Layer-local KV, shared global KV, and learned
-          phrase memory each have a different owner, lifetime, and cost. Then <a href="#memory">place the model on 64 GB300s</a> and see which
-          pipeline layouts have room for training.
+          phrase memory each have a different owner, lifetime, and cost.
         </p>
         <p class="disclosure">
           Based on the <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/DeepSeek_V41_Tech_Report.pdf">technical report</a>,
           <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash">model card</a>, and released configuration and inference code. Shapes are
-          logical before parallelism. This page numbers layers 1&ndash;40. The release uses indices 0&ndash;39. The
-          <a href="#roofline">training study</a> follows TorchTitan's text implementation and exposes its hardware assumptions.
+          logical before parallelism. This page numbers layers 1&ndash;40. The release uses indices 0&ndash;39.
         </p>
         <nav class="study-links" aria-label="Jump to a section">
           <a href="#motivation">Start here</a>
@@ -60,8 +55,6 @@
           <a href="#optimizers">Optimizers</a>
           <a href="#infrastructure">Infrastructure challenges</a>
           <a href="#parameters">Parameters</a>
-          <a href="#memory">Memory lab</a>
-          <a href="#roofline">Training roofline</a>
           <a href="#cache">Cache accounting</a>
           <a href="#sources">Sources</a>
         </nav>
@@ -515,7 +508,8 @@
           <p class="note">
             The first search still grows with context length. Later decoder searches are bounded by the fixed candidate pool. Reuse layers perform no
             search. The report introduces the restriction in post-training. TorchTitan's Flash text model also uses this hierarchy for teacher-forced
-            training. The <a href="#attention-cost">cost of finding positions</a> can keep growing after the number read has saturated.
+            training. The <a href="./deepseek-v4-1-flash-roofline.html#attention-cost">cost of finding positions</a> can keep growing after the number
+            read has saturated.
           </p>
           <div class="selection-example card">
             <span class="label">Worked example / reduced sizes, invented scores</span>
@@ -1210,7 +1204,8 @@ output = w2(hidden.to(input_dtype))</code></pre>
           <p>
             The <a href="https://github.com/pytorch/torchtitan/pull/5788">text model</a> loads the released FP8 and FP4 weights into floating-point
             training tensors. It gives each data-parallel rank a permanent slice of each local Engram table. A lookup exchanges row IDs and vectors
-            with the owners. The <a href="#engram-traffic">size of that exchange</a> depends on the number of owners as well as the number of tokens.
+            with the owners. The <a href="./deepseek-v4-1-flash-memory.html#engram-traffic">size of that exchange</a> depends on the number of owners
+            as well as the number of tokens.
           </p>
           <div class="table-wrap">
             <table>
@@ -1337,7 +1332,7 @@ output = w2(hidden.to(input_dtype))</code></pre>
             The technical report specifies Muon for backbone matrix weights, head-wise Muon for Q/K, and AdamW for normalization and other non-matrix
             parameters. The huge Engram, token-embedding, and prediction-head matrices use a Nesterov momentum update followed by Sinkhorn balancing.
             This saves an optimizer-state buffer while respecting the table's row and feature structure. The
-            <a href="#memory">TorchTitan calculation below</a>
+            <a href="./deepseek-v4-1-flash-memory.html">Memory study</a>
             uses AdamW throughout and budgets both moments.
           </p>
           <div class="table-wrap">
@@ -1902,459 +1897,6 @@ output = w2(hidden.to(input_dtype))</code></pre>
           </p>
         </section>
 
-        <section id="memory" class="flash-study">
-          <div class="eyebrow">11 / Training memory</div>
-          <h2>How many GB300s does Flash need?</h2>
-          <p class="section-lede">
-            Start with <strong>64 GPUs</strong>. The released text checkpoint completed
-            <a
-              href="https://github.com/pytorch/torchtitan/blob/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/models/deepseek_v4_1/README.md#validation"
-              >100 training steps at FSDP64 and EP64</a
-            >. The calculator uses that GPU count with an illustrative batch of 4,194,304 tokens. To change the batch or split the model, we need to
-            know which rank runs out of room first.
-          </p>
-          <div class="flash-example">
-            <div>
-              <h3>Where the two tables land</h3>
-              <p>
-                With no pipeline, 64 owners divide both Engram tables. Each GPU carries <strong>45.78 GiB</strong> of their training state. Split the
-                40 layers in half and both tables, at L2 and L15, stay in the encoder. Now only 32 GPUs share them. The encoder's table state doubles
-                to <strong>91.56 GiB</strong> per GPU. The decoder holds none.
-              </p>
-              <p>
-                Interleave two chunks per rank and the two tables land on different ranks. That restores the even split, at the cost of more live
-                microbatches. Select both PP2 rows below to follow the change.
-              </p>
-            </div>
-            <figure aria-label="Engram training state per GPU for 64 GPUs, in GiB. A contiguous PP2 split puts both tables on rank zero.">
-              <figcaption class="label">Engram state per GPU &middot; 64 GB300s</figcaption>
-              <div class="flash-placement">
-                <span>FSDP64</span><span><b>L2</b><b>L15</b></span
-                ><strong>45.78 GiB</strong>
-              </div>
-              <div class="flash-placement">
-                <span>PP2 &middot; rank 0</span><span class="double"><b>L2</b><b>L15</b></span
-                ><strong>91.56 GiB</strong>
-              </div>
-              <div class="flash-placement"><span>PP2 &middot; rank 1</span><span></span><strong>0 GiB</strong></div>
-              <div class="flash-placement">
-                <span>V2 &middot; rank 0</span><span><b>L2</b></span
-                ><strong>45.78 GiB</strong>
-              </div>
-              <div class="flash-placement">
-                <span>V2 &middot; rank 1</span><span><b>L15</b></span
-                ><strong>45.78 GiB</strong>
-              </div>
-            </figure>
-          </div>
-          <p>
-            The text model has 748,494,654,064 parameters. Rounding the two tables up to multiples of 1,024 rows adds 441,856 parameters. The FP32
-            master, gradient and two AdamW moments together cost 16 bytes per parameter. That works out to <strong>10.89 TiB</strong> in all. The
-            ideal average is 348.5 GiB on 32 GPUs or 174.3 GiB on 64, before gathering weights or retaining activations. The report's optimizer in
-            <a href="#optimizers">section 9</a> uses different state.
-          </p>
-          <p>
-            Use pipeline parallelism (PP) to split layers into stages. Each stage has its own data parallel (DP) group. Fully sharded data parallelism
-            (FSDP) divides model state within the group, and expert parallelism (EP) sends tokens to the GPUs that own their experts. We keep both
-            tensor and context parallelism at one.
-          </p>
-          <div class="flash-lab card" id="recipes">
-            <div class="flash-heading">
-              <div>
-                <span class="label">Experiment 01 / Hold tokens per update fixed</span>
-                <h3>Which layouts stay within budget?</h3>
-              </div>
-              <button type="button" class="small-button" id="flash-reset">Reset</button>
-            </div>
-            <div class="flash-presets" role="group" aria-label="Training scenarios">
-              <button type="button" data-flash-case="small">32 GPUs &middot; state alone</button>
-              <button type="button" data-flash-case="packed">Four packed 4K docs</button>
-              <button type="button" data-flash-case="scale">512 GPUs &middot; 8K</button>
-              <button type="button" data-flash-case="long">512 GPUs &middot; 64K</button>
-            </div>
-            <form id="flash-config">
-              <div class="flash-fields">
-                <label
-                  >GB300 GPUs<select name="world">
-                    <option>32</option>
-                    <option selected>64</option>
-                    <option>128</option>
-                    <option>256</option>
-                    <option>512</option>
-                  </select></label
-                >
-                <label
-                  >Tokens / document<select name="context">
-                    <option value="4096">4,096</option>
-                    <option value="8192">8,192</option>
-                    <option value="16384">16,384</option>
-                    <option value="32768">32,768</option>
-                    <option value="65536">65,536</option>
-                  </select></label
-                >
-                <label
-                  >Docs / microbatch<select name="docs">
-                    <option>1</option>
-                    <option>2</option>
-                    <option>4</option>
-                  </select></label
-                >
-                <label
-                  >Tokens / update<select name="batch">
-                    <option value="262144">262,144</option>
-                    <option value="2097152">2,097,152</option>
-                    <option value="4194304" selected>4,194,304</option>
-                    <option value="8388608">8,388,608</option>
-                    <option value="16777216">16,777,216</option>
-                    <option value="33554432">33,554,432</option>
-                  </select></label
-                >
-                <label
-                  >Maximum EP<select name="ep">
-                    <option>8</option>
-                    <option>16</option>
-                    <option>32</option>
-                    <option selected>64</option>
-                  </select></label
-                >
-                <label
-                  >Checkpoint policy<select name="policy">
-                    <option value="auto">Compare all</option>
-                    <option value="replay">Replay blocks</option>
-                    <option value="retain">Keep EP data</option>
-                    <option value="offload">Offload inputs</option>
-                  </select></label
-                >
-                <label
-                  >FSDP overlap<select name="overlap">
-                    <option value="ideal">Ideal</option>
-                    <option value="stress">With contention</option>
-                    <option value="serial">Serialized</option>
-                  </select></label
-                >
-                <label
-                  >GPUs / NVLink domain<select name="domain">
-                    <option selected>64</option>
-                    <option>8</option>
-                  </select></label
-                >
-              </div>
-              <details>
-                <summary>Hardware rates and memory allowances</summary>
-                <div class="flash-fields">
-                  <label>Usable HBM &middot; GiB<input name="capacity" type="number" min="1" max="288" step="any" value="276.6" required /></label>
-                  <label>Reserve &middot; GiB<input name="reserve" type="number" min="0" step="any" value="24" required /></label>
-                  <label>Host / GPU &middot; GiB<input name="host" type="number" min="0" step="any" value="160" required /></label>
-                  <label>Host link &middot; GB/s<input name="c2c" type="number" min="1" step="any" value="85" required /></label>
-                  <label>BF16 &middot; TFLOP/s<input name="bf16" type="number" min="1" step="any" value="1800" required /></label>
-                  <label>FP32 &middot; TFLOP/s<input name="fp32" type="number" min="1" step="any" value="60" required /></label>
-                  <label>HBM &middot; TB/s<input name="hbm" type="number" min="1" step="any" value="8" required /></label>
-                  <label>NVLink &middot; GB/s<input name="nvlink" type="number" min="1" step="any" value="900" required /></label>
-                  <label>Network &middot; GB/s<input name="nic" type="number" min="1" step="any" value="100" required /></label>
-                </div>
-                <p class="note">
-                  Bandwidths are decimal, per GPU and one way. Storage uses binary GiB. The 276.6 GiB usable capacity follows
-                  <a href="https://anijain2305.github.io/posts/kimi-k3-roofline/">Jain's GB300 example</a>. The reserve covers runtime allocations,
-                  communication buffers, fragmentation and missing temporaries. Adjust it against a trace. The FP32 rate is an illustrative input.
-                </p>
-              </details>
-            </form>
-            <p id="flash-adjust" role="status" class="note"></p>
-            <p class="note" id="flash-sizing"></p>
-            <div id="flash-verdict" class="flash-verdict" aria-live="polite"></div>
-            <div class="table-wrap">
-              <table class="flash-results">
-                <caption class="sr-only">
-                  Select a layout to inspect its busiest rank, memory and timing. Times are model estimates.
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Layout</th>
-                    <th scope="col">DP / EP</th>
-                    <th scope="col">Microbatches</th>
-                    <th scope="col">Policy</th>
-                    <th scope="col">Peak GPU</th>
-                    <th scope="col">Update</th>
-                    <th scope="col">Tokens/s/GPU</th>
-                  </tr>
-                </thead>
-                <tbody id="flash-ranking"></tbody>
-              </table>
-            </div>
-            <p class="note">
-              Each row uses the same update size. 1F1B alternates one forward with one backward after warmup. V2 interleaves two chunks per rank.
-              Choose a layout to inspect it below. “Compare all” shows the fastest policy within both GPU and host budgets. When none fit, it shows
-              the lowest GPU budget and excludes that layout from the time ranking. All times are analytic estimates.
-              <a href="#roofline">See the timing model &darr;</a>
-            </p>
-            <noscript>Turn on JavaScript to compare layouts. The worked examples use the fixed shapes given in the text.</noscript>
-          </div>
-          <div class="flash-heading">
-            <h3 id="flash-rank-title">Follow one rank's memory through backward</h3>
-            <label
-              >Pipeline rank
-              <select id="flash-rank"></select
-            ></label>
-          </div>
-          <div id="flash-ranks" class="flash-ranks"></div>
-          <div class="flash-split">
-            <div>
-              <h3>What stays on this GPU?</h3>
-              <div id="flash-memory-bars" class="flash-bars"></div>
-              <p class="note" id="flash-rank-note"></p>
-            </div>
-            <div>
-              <h3>What can we trade for memory?</h3>
-              <div id="flash-policies"></div>
-              <p class="note">
-                All three policies replay the block's matrix multiplies. Retaining expert dispatch and combine avoids two exchanges. Offloading moves
-                interior residual inputs to host memory and back. Chunk inputs stay on the device.
-              </p>
-            </div>
-          </div>
-          <details>
-            <summary>Reproduce the per-rank memory estimate</summary>
-            <p>
-              Let D be dense parameters, E all routed weights, and U padded Engram elements in a rank's layers. With P = GPUs / PP owners, the state
-              after reduction is 16(D + E + U) / P bytes. EP partitions the experts first, then expert FSDP shards each slice over P / EP. A BF16 view
-              gathers D + E / EP elements with selected projections preserved in FP32. Engram stays on its owners.
-            </p>
-            <p>
-              Without PP, allow two large units in flight, each with a compute view and unreduced FP32 gradients. Under PP, retain the stage's compute
-              views and replace reduced dense and expert gradient shards with full local gradients until the schedule ends. The model uses ideal shard
-              division. Padding other than Engram and uneven expert traffic can raise the peak.
-            </p>
-            <p>
-              The simulator adds a chunk's saved bytes at forward and releases them at backward. Each block keeps four BF16 streams, four FP32 mix
-              coefficients and six routing IDs per token. Count each shared KV pool, selection and candidate array once inside a chunk. Keeping EP
-              transfers adds two BF16 [6T, 5120] arrays and the combined [T, 5120] output per layer. Offload stages two residual buffers.
-            </p>
-            <p>
-              The transient allowance takes the largest of a layer's Q, output, KV, statistics and selected index keys together, routed input/output
-              with gate, up and product, or the Engram gradient exchange. Each side of that exchange holds a BF16 buffer while the owner casts its
-              gradients to FP32. The reserve is additional. Different buffers can overlap. Check the busiest rank with a profiler before committing to
-              a run.
-            </p>
-          </details>
-          <h3 id="engram-traffic" class="subsection-title">How far do 48 rows travel?</h3>
-          <p>
-            Each Engram module reads 24 rows of width 256 per token. The two modules together return 24 KiB per token in BF16. TorchTitan deduplicates
-            addresses and reserves equal slots for every owner so all-to-all shapes stay fixed. Empty slots travel too.
-          </p>
-          <div class="flash-lookup card" id="flash-lookup"></div>
-          <p class="note">
-            For a microbatch of T tokens, sum min(T, overlapping rows) across the 24 hash heads for each owner. The largest sum gives C, the slots per
-            owner. Each requester sends C + 1 int64 values per peer including a validity flag. Before the schedule starts, every stage prepares both
-            tables' IDs for all M microbatches. Each table keeps M &times; (P &times; C + 48T) int64 values for local row IDs, hashes and inverse
-            indices on each of P owners. A stage with an Engram layer exchanges vectors for forward, replay and gradients. The lookup returns sparse
-            data while AdamW updates a dense local shard. The
-            <a href="./qwen3-8-flash-next-memory.html#ownership">Flash-Next PLE example</a> uses the same ownership idea.
-          </p>
-        </section>
-
-        <section id="roofline" class="flash-study">
-          <div class="eyebrow">12 / Training roofline</div>
-          <h2>Which layout would you run first?</h2>
-          <p class="section-lede">
-            Start with the layouts that fit. Price each matrix at its local shape, follow the bytes over the links they actually use, then play the
-            pipeline forward and backward. A fast kernel on one GPU can still leave the next stage waiting for its input.
-          </p>
-          <div class="flash-lab card">
-            <div class="flash-heading">
-              <div>
-                <span class="label">Experiment 02 / Cost of one update</span>
-                <h3 id="flash-time-title">Inspect a layout</h3>
-              </div>
-              <a href="#recipes">Compare layouts &uarr;</a>
-            </div>
-            <div class="flash-fields flash-follow">
-              <label>GB300 GPUs<select id="flash-gpus"></select></label>
-              <label>Layout<select id="flash-layout"></select></label>
-              <label>FSDP overlap<select id="flash-overlap"></select></label>
-              <button type="button" class="small-button" id="flash-best">Inspect first choice</button>
-            </div>
-            <p class="note" id="flash-shape"></p>
-            <div class="flash-metrics" aria-live="polite" id="flash-metrics"></div>
-            <div class="flash-split">
-              <div>
-                <h3>Where the time goes</h3>
-                <div id="flash-time-bars" class="flash-bars"></div>
-              </div>
-              <div>
-                <h3>What sets the pace?</h3>
-                <div id="flash-pace"></div>
-              </div>
-            </div>
-            <p class="note" id="flash-sensitivity"></p>
-            <div class="flash-heading">
-              <span class="note">Estimates use editable hardware rates. No training throughput was used to fit them.</span>
-              <button type="button" id="flash-export" class="small-button">Download assumptions and results</button>
-            </div>
-          </div>
-          <h3 class="subsection-title">What changes between 8K and 64K?</h3>
-          <p>
-            Try the two <a href="#recipes">512-GPU presets</a> with the default rates. Both process 33,554,432 tokens per update. That gives 65,536
-            tokens per FSDP512 rank or 262,144 per PP4 rank, which runs about a quarter of the layers. The number of microbatches changes how much
-            work the pipeline can overlap.
-          </p>
-          <div class="flash-split">
-            <div>
-              <h3>8K &middot; smaller groups for Engram</h3>
-              <p>
-                Interleaved PP4 has 128 row owners per stage and 32 microbatches to keep the pipeline busy. Each lookup uses a 1 GiB response buffer.
-                FSDP512 needs 4 GiB per response and has eight microbatches. The model puts PP4 at 8.81 s and FSDP512 at 9.78 s.
-              </p>
-            </div>
-            <div>
-              <h3>64K &middot; one microbatch for FSDP</h3>
-              <p>
-                PP4 has only four microbatches left. The model attributes 3.39 s to idle time alone. FSDP512 avoids the pipeline but needs 128 GiB for
-                the Engram gradient exchange. Replaying blocks takes 288.6 GiB in total. Moving 97.5 GiB of inputs to the host brings the device
-                estimate to 196.1 GiB including two staging buffers. Check that those copies overlap before trusting its lead.
-              </p>
-            </div>
-          </div>
-          <h3 class="subsection-title">How many tokens reuse an expert's weights?</h3>
-          <p>
-            At 4,096 local tokens, six assignments per token give 24,576 rows. With EP64 a GPU owns six experts and each gets 4,096 rows on average.
-            With EP8 it owns 48 experts and each gets 512 rows. The same amount of arithmetic now reads eight times as many weights. Try changing
-            <a href="#recipes">maximum EP</a> and watch the routed projections move.
-          </p>
-          <div class="card flash-lab">
-            <div class="flash-heading">
-              <div>
-                <span class="label">Forward GEMMs / BF16</span>
-                <h3>Arithmetic intensity and attainable throughput</h3>
-              </div>
-              <label
-                >Projection
-                <select id="flash-gemm"></select
-              ></label>
-            </div>
-            <div class="flash-chart">
-              <div id="flash-plot"></div>
-              <div class="flash-readout" id="flash-gemm-detail"></div>
-            </div>
-            <p class="note">
-              Each point counts one read of both operands and one write of the result. A multiply-add counts as two FLOPs. For a BF16 forward GEMM the
-              intensity is 2MNK / [2(MK + KN + MN)]. A low-intensity operation can hit the HBM limit before it runs out of arithmetic throughput. Each
-              shape is priced again for backward, including a four-byte weight gradient.
-            </p>
-          </div>
-          <h3 class="subsection-title" id="attention-cost">Top-512 bounds the read. What about the search?</h3>
-          <p>
-            At one million tokens, the four Full indexers together with the four bounded Reindex layers spend more mathematical work finding positions
-            than all 40 layers spend on the main attention contractions. To see where they cross, count valid causal pairs in a single document.
-          </p>
-          <div class="flash-lab card">
-            <span class="label">GFLOP per token &middot; across all 40 layers</span>
-            <div id="flash-scan"></div>
-            <p class="note">This sweep changes one document's length independently of the recipe. The 1M endpoint is a structural extrapolation.</p>
-            <div class="flash-metrics" id="flash-flops"></div>
-            <details>
-              <summary>From a token's position to training FLOPs</summary>
-              <p>
-                Number positions p from one and put e = floor(p / 2). L1&ndash;2 read local keys only. L3&ndash;20 also read completed pairs.
-                L21&ndash;40 can read individual global positions. Each document restarts these counts.
-              </p>
-              <div class="flash-math">
-                Main reads = 40 min(p, 128) + 18 min(e, 512) + 20 min(p, 512)<br />
-                Search = 3e + p + 4 min(p, 16,384)<br />
-                Selected for index gradients = 3 min(e, 512) + 5 min(p, 512)
-              </div>
-              <p>
-                Multiply the first by 6 &times; 64 &times; (512 + 512) for QK and PV with their gradients. Search costs 2 &times; 32 &times; 128 per
-                key. Selected score gradients add 4 &times; 32 &times; 128 per key. Average over p and add six times the active non-embedding
-                parameter count for the TorchTitan metric. It includes the LM head and excludes both table lookups.
-              </p>
-              <p>
-                The runtime estimate instead counts each matrix. It drops input gradients on detached index projections, prices encoder index keys at
-                half the token rate and replays decoder-block and encoder-block projections. Gather attention rebuilds QK in backward. The auxiliary
-                objective recomputes selected scores and forms a detached teacher at every global reader. Decoder searches scan the rectangular
-                candidate tiles before masking. Candidate width follows the configured document limit even with multiple packed documents.
-              </p>
-              <p>
-                We price the main attention contractions, teacher and encoder search at the BF16 rate. The decoder search, selected-score
-                contractions, mHC projections, router and pair-pooling projections use the FP32 rate. This optimistic estimate leaves out attention
-                HBM traffic, Top-K, casts, masking, pointwise kernels and launch gaps. The FLOP counts describe algorithms. Hardware counters can
-                differ.
-              </p>
-            </details>
-          </div>
-          <h3 class="subsection-title">Why a pipeline sends more than it gets back</h3>
-          <p>
-            A cut after L30 carries four residual streams, the next input mix, global KV, index keys, selected IDs and their scores, and candidate
-            IDs. Gradients come back for the floating tensors only. At 64K, the candidate IDs alone occupy 65,536 &times; 16,384 &times; 4 bytes, or
-            <strong>4 GiB</strong> per forward hop.
-          </p>
-          <div class="flash-lab card">
-            <div class="flash-heading">
-              <h3>Move a cut through the model</h3>
-              <label
-                >After layer <output id="flash-cut-value" for="flash-cut">30</output>
-                <input id="flash-cut" type="range" min="1" max="39" value="30" />
-              </label>
-            </div>
-            <div id="flash-packet"></div>
-            <p class="note" id="flash-hops"></p>
-          </div>
-          <details>
-            <summary>Reproduce the communication and schedule model</summary>
-            <p>
-              Fix global tokens per update. Divide by DP and by T, the token count in one local microbatch, to get M microbatches. Use TP1 and CP1.
-              The text stack supports TP with EP at least as large, and requires CP1. EP takes the smallest of its configured cap, the stage size and
-              the NVLink domain. Each GPU sends 6T &times; 5120 &times; 2 &times; (1 &minus; 1/EP) bytes per expert exchange under balanced routing.
-              Charge four exchanges with saved transfers or six with replay. The native all-to-all is exposed here.
-            </p>
-            <p>
-              A ring moves (n &minus; 1) / n of the tensor on each rank. For groups spanning domains, cap bandwidth by the participating NICs per
-              domain and by NVLink when the ring has local peers. The expert FSDP subgroup can have fewer NICs than dense FSDP. For Engram all-to-all,
-              split the padded slots by local and remote peers and take the slower link time.
-            </p>
-            <p>
-              Without PP, budget two block gathers and one gradient reduce-scatter per microbatch. The embedding and head gather once per microbatch.
-              Ideal overlap takes the longer of computation and communication in each direction. Serialized mode adds them. In the contention
-              scenario, if isolated times are a and b, the shared interval is min(1.3a, 1.6b). Add the remaining work at solo speed. A single-NIC
-              expert ring uses 1.1 and 1.2, weighted by its share of communication time. These are sensitivity inputs from
-              <a href="https://anijain2305.github.io/posts/kimi-k3-roofline/">Jain's K3 measurements</a>, with no calibration on Flash.
-            </p>
-            <p>
-              With PP, distribute 42 slots, including the embedding and head, across chunks. Assign chunks cyclically. Retain views and defer
-              reduction, charging one gather and one reduction per sharded weight per update. The schedule waits for local work and incoming tensors.
-              Sends start at producer completion and may overlap without link contention. A cut inside one domain uses NVLink. Others use one network
-              link per GPU. The time difference between simulations with and without transfers gives the exposed hop cost. The remaining wait includes
-              filling, draining and stage imbalance.
-            </p>
-            <p>
-              Offload copies overlap the same chunk's computation up to the host link's one-way limit. The optimizer adds an HBM floor of 28 bytes per
-              local AdamW parameter, reading four FP32 values and writing three. Collective startup, FSDP packing, communication skew, optimizer
-              arithmetic and gradient clipping are unpriced. The estimate covers text training only. Vision and DSpark have different workloads.
-            </p>
-          </details>
-          <div class="flash-validation">
-            <h3>What would change the decision?</h3>
-            <p>
-              The <a href="./kimi-k3-roofline.html">K3 roofline</a> separates useful work from replay.
-              <a href="https://anijain2305.github.io/posts/kimi-k3-roofline/">Animesh Jain's K3 study</a> shows why that ceiling needs a test. At 8K
-              the top two estimates differed by about 0.3 seconds. The predicted leader ran out of memory.
-            </p>
-            <ol>
-              <li>
-                Check peak allocation and total device use on the table owners and the busiest stage after AdamW has initialized. Use real process
-                groups for pipeline stages and valid lookup and selection IDs.
-              </li>
-              <li>
-                Time grouped GEMMs at the observed rows per expert, the decoder search, and each Engram exchange. Compare the slowest rank with the
-                balanced estimate.
-              </li>
-              <li>
-                Run the leading layouts at the same update size and document mix. Compare warmed-up steps and inspect exposed waits before changing
-                the placement.
-              </li>
-            </ol>
-          </div>
-        </section>
-
         <section id="cache">
           <div class="eyebrow">Reference / Serving cache accounting</div>
           <h2>Reconstruct the 890-byte global cache</h2>
@@ -2485,19 +2027,7 @@ output = w2(hidden.to(input_dtype))</code></pre>
                 href="https://github.com/pytorch/torchtitan/blob/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/models/common/ROW_SHARDED_EMBEDDING.md"
                 >row lookup</a
               >
-              specifies the fixed request slots. The <a href="./deepseek-v4-1-flash-training.js">calculator</a> combines the
-              <a href="./deepseek-v4-1-flash-shapes.js">matrix shapes</a> with a <a href="./deepseek-v4-1-flash-schedule.js">1F1B simulation</a>.
-            </li>
-            <li>
-              The <a href="./kimi-k3-memory.html">K3 memory study</a> and <a href="./kimi-k3-roofline.html">K3 roofline</a> provide the accounting
-              approach and practical hardware inputs.
-              <a href="https://anijain2305.github.io/posts/kimi-k3-roofline/">Animesh Jain's GB300 study</a> motivates the memory screen, fixed-batch
-              comparisons, overlap assumptions and schedule model. The
-              <a
-                href="https://github.com/pytorch/torchtitan/blob/6ae0ee75ea305a6f66e1e48c11ecf47796e36c78/torchtitan_recipes/models/qwen3_8_flash_next.py"
-                >Flash-Next recipe</a
-              >
-              illustrates packed 4K documents and row ownership on a different model.
+              specifies the fixed request slots.
             </li>
             <li>
               <a href="./kimi-k3.html">The Kimi K3 architecture study</a> supplies this page's presentation style. The logical kernel-diagram format
@@ -2509,9 +2039,10 @@ output = w2(hidden.to(input_dtype))</code></pre>
             payload. The CED work plot is an equal-layer execution illustration, not a performance benchmark. The CSA2 worked example uses reduced
             sizes and invented scores. Engram controls and the SwiGLU scalar plot illustrate their mechanisms without running model inference.
           </p>
-          <nav class="series-footer" aria-label="Related studies">
-            <a href="./kimi-k3.html">Related: Kimi K3 architecture &rarr;</a>
-            <a href="../">Back to homepage &rarr;</a>
+          <nav class="series-footer" aria-label="DeepSeek V4.1 Flash and related studies">
+            <a href="./deepseek-v4-1-flash-memory.html">Next &middot; Study 02 &mdash; Memory &rarr;</a>
+            <a href="./deepseek-v4-1-flash-roofline.html">Study 03 &mdash; Roofline &rarr;</a>
+            <a href="./kimi-k3.html">Related &middot; Kimi K3 architecture &rarr;</a>
           </nav>
         </section>
       </main>

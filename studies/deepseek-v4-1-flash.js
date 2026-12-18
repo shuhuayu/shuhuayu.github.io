@@ -1212,30 +1212,6 @@
     byId("infra-pp-backward").replaceChildren(...backward);
   }
 
-  function initTheme() {
-    let saved;
-    try {
-      saved = localStorage.getItem("architecture-study-theme") || localStorage.getItem("kimi-k3-study-theme");
-    } catch {}
-    const root = document.documentElement;
-    if (saved === "dark" || (!saved && window.matchMedia("(prefers-color-scheme: dark)").matches)) root.classList.add("dark");
-    const label = () => {
-      const dark = root.classList.contains("dark");
-      byId("theme-toggle").textContent = dark ? "Light" : "Dark";
-      byId("theme-toggle").setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
-    };
-    label();
-    byId("theme-toggle").addEventListener("click", () => {
-      root.classList.toggle("dark");
-      try {
-        localStorage.setItem("architecture-study-theme", root.classList.contains("dark") ? "dark" : "light");
-      } catch {}
-      label();
-    });
-    byId("print-button").addEventListener("click", () => window.print());
-  }
-
-  initTheme();
   renderLayers();
   for (const button of document.querySelectorAll("[data-flow-view]")) button.addEventListener("click", () => setFlowView(button.dataset.flowView));
   new ResizeObserver(drawBlockConnectors).observe(byId("flow-overview"));

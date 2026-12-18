@@ -14,7 +14,7 @@ studies:
     description: CSA and HCA attention, mHC residual mixing, MoE routing, and distributed Muon.
   - title: DeepSeek V4.1 Flash
     url: /studies/deepseek-v4-1-flash.html
-    description: CSA2, shared KV and Engram, with an interactive training memory and roofline study on 32 to 512 GB300s.
+    description: CSA2 sparse attention, shared KV, the causal encoder and decoder, and Engram.
   - title: Qwen3.8-Flash-Next
     url: /studies/qwen3-8-flash-next.html
     description: Recurrent states, sparse attention, gated residual streams, and lexical memory in a hybrid MoE decoder.

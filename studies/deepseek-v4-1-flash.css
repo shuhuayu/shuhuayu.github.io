@@ -2709,7 +2709,22 @@ td:first-child {
   }
 }
 
-/* Training memory and roofline */
+/* Memory and Roofline */
+.flash-headline .stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-top: 24px;
+}
+.flash-headline + main > section:first-child {
+  margin-top: 24px;
+}
+@media (max-width: 780px) {
+  .flash-headline .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .flash-headline .stat strong {
+    font-size: 22px;
+  }
+}
 .flash-study {
   font-variant-numeric: tabular-nums;
 }
@@ -2728,13 +2743,6 @@ td:first-child {
   cursor: pointer;
   font-weight: 650;
   color: var(--encoder);
-}
-.flash-study .subsection-title {
-  margin-top: 42px;
-  font:
-    500 clamp(24px, 3vw, 32px) / 1.2 Georgia,
-    serif;
-  letter-spacing: -0.02em;
 }
 .flash-study .note:empty {
   display: none;
