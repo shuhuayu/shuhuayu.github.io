@@ -10,14 +10,16 @@
     <meta name="robots" content="noindex, follow" />
     <title>DeepSeek V4.1 Flash · Memory</title>
     <link rel="canonical" href="https://shuhuayu.github.io/studies/deepseek-v4-1-flash-memory.html" />
-    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=series-1" />
+    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=levels-1" />
     <link rel="stylesheet" href="./kimi-k3-series.css" />
-    <script src="./deepseek-v4-1-flash-series.js" defer></script>
+    <link rel="stylesheet" href="./deepseek-v4-1-flash-memory.css?v=levels-1" />
+    <script src="./deepseek-v4-1-flash-series.js?v=levels-1" defer></script>
     <script src="./deepseek-v4-1-flash-model.js?v=20261102" defer></script>
     <script src="./deepseek-v4-1-flash-shapes.js" defer></script>
-    <script src="./deepseek-v4-1-flash-schedule.js" defer></script>
-    <script src="./deepseek-v4-1-flash-training.js" defer></script>
-    <script src="./deepseek-v4-1-flash-lab.js?v=series-1" defer></script>
+    <script src="./deepseek-v4-1-flash-schedule.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-training.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-memory.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-lab.js?v=levels-1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to the study</a>
@@ -49,7 +51,7 @@
         </p>
         <nav class="study-links" aria-label="Jump to a section">
           <a href="#memory">State and placement</a><a href="#recipes">Memory calculator</a><a href="#ranks">Per-rank memory</a
-          ><a href="#engram-traffic">Engram buffers</a><a href="#sources">Sources</a>
+          ><a href="#lifetimes">Activation lifetimes</a><a href="#engram-traffic">Engram buffers</a><a href="#sources">Sources</a>
         </nav>
       </header>
       <main id="main" tabindex="-1">
@@ -196,6 +198,89 @@
             </p>
           </details>
         </section>
+        <section id="lifetimes" class="flash-study">
+          <div class="eyebrow">Activation lifetimes</div>
+          <h2>When can this rank free a checkpoint?</h2>
+          <p class="section-lede">
+            At 4,096 tokens, four BF16 streams of width 5,120 take 160 MiB per layer. That adds up to 6.25 GiB across 40 layers for one microbatch. A
+            pipeline rank can start the next microbatch while it waits for gradients. Follow a forward in the
+            <a href="#recipes">selected layout</a> to see how long its inputs stay live.
+          </p>
+          <div class="flash-lab card">
+            <div class="flash-heading">
+              <div>
+                <span class="label" id="life-layout"></span>
+                <h3>Saved activations through one update</h3>
+              </div>
+              <label
+                >Rank to trace
+                <select id="life-rank"></select
+              ></label>
+            </div>
+            <div class="flash-legend">
+              <span><i class="life-gpu"></i> GPU</span>
+              <span id="life-host-key"><i class="life-host"></i> Host</span>
+              <span><i class="life-span"></i> Selected checkpoint lifetime</span>
+              <span id="life-scale"></span>
+            </div>
+            <div class="life-chart" aria-hidden="true">
+              <div id="life-span" class="life-span"></div>
+              <svg id="life-plot" preserveAspectRatio="none"></svg>
+              <div id="life-marker"></div>
+            </div>
+            <input type="range" id="life-action" min="1" aria-label="Completed action on this pipeline rank" aria-describedby="life-axis" />
+            <div class="flash-heading life-controls">
+              <span id="life-axis">Move across the update one local forward or backward at a time.</span>
+              <div class="flash-presets">
+                <button type="button" id="life-peak">GPU peak</button>
+                <button type="button" id="life-host-peak">Host peak</button>
+              </div>
+            </div>
+            <div class="flash-split">
+              <div>
+                <span class="label" id="life-position" aria-live="polite"></span>
+                <h3 id="life-event"></h3>
+                <p id="life-explanation"></p>
+                <button type="button" class="small-button" id="life-match"></button>
+                <p class="note" id="life-live"></p>
+              </div>
+              <table class="life-tensors">
+                <caption class="sr-only">
+                  Activation bytes for the selected action and totals still live across this rank after the action
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Saved tensors</th>
+                    <th scope="col" id="life-delta"></th>
+                    <th scope="col">Live on rank</th>
+                  </tr>
+                </thead>
+                <tbody id="life-tensors"></tbody>
+              </table>
+            </div>
+            <p id="life-budget" class="note"></p>
+          </div>
+          <p>
+            A recipe fits when every rank stays within both budgets. Add the GPU activation peak to the state, working buffers, metadata and reserve.
+            Check host offload separately because its peak can occur at a different action. Both the analytical and calibrated estimates in
+            <a href="./deepseek-v4-1-flash-roofline.html#recipes">Roofline</a> rank recipes that pass this test. Changing the timing calibration
+            leaves the checkpoint policy and memory budgets in place.
+          </p>
+          <details>
+            <summary>Use the fit test in a recipe search</summary>
+            <p>
+              Call <code>rank(config)</code> from the <a href="./deepseek-v4-1-flash-roofline.html#harness">recipe harness</a> with
+              <code>policy</code> set to <code>auto</code>. At 64 GPUs with the default batch, six recipes fit across two layouts. Each output row
+              gives peak <code>gpuBytes</code> and <code>hostBytes</code> per GPU. Keep rows with <code>fits</code> set to true. For the rest,
+              <code>violations</code> lists every rank that exceeds a budget and the excess in bytes.
+            </p>
+            <p>
+              To reproduce a result, pass the row's <code>recipe</code> to <code>evaluateRecipe</code> in the
+              <a href="./deepseek-v4-1-flash-training.js">shared model</a>. Check <code>ranks</code> for each memory category. The effective expert
+              degree is <code>ep</code> on the result. The recipe's <code>ep</code> sets an upper bound.
+            </p>
+          </details>
+        </section>
         <section id="engram-traffic" class="flash-study">
           <div class="eyebrow">Engram buffers</div>
           <h2>How far do 48 rows travel?</h2>
@@ -215,6 +300,13 @@
           </p>
           <div class="flash-validation">
             <h3>What to check on hardware</h3>
+            <p>
+              An <a href="https://github.com/pytorch/torchtitan/pull/5788">earlier TorchTitan run</a> reported <strong>195 GiB per GPU</strong>
+              at steps 30, 60 and 100. It used eager execution, full activation recomputation, AdamW, FSDP64 and EP64 with 4,096 C4 tokens per rank.
+              The document lengths and memory metric are unspecified. Treat this as a
+              <a href="./deepseek-v4-1-flash-roofline.html#reference">historical reference</a> and keep the measured figure separate from the fit
+              test.
+            </p>
             <p>
               Measure allocated and total device memory after the optimizer has initialized. Check both table owners and the rank with the most
               unfinished forwards. If you offload activations, check host memory at the same point. Use the measured reserve in the calculator, then

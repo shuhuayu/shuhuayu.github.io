@@ -10,14 +10,19 @@
     <meta name="robots" content="noindex, follow" />
     <title>DeepSeek V4.1 Flash · Roofline</title>
     <link rel="canonical" href="https://shuhuayu.github.io/studies/deepseek-v4-1-flash-roofline.html" />
-    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=series-1" />
+    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=levels-1" />
     <link rel="stylesheet" href="./kimi-k3-series.css" />
-    <script src="./deepseek-v4-1-flash-series.js" defer></script>
+    <link rel="stylesheet" href="./deepseek-v4-1-flash-roofline.css?v=levels-1" />
+    <link rel="stylesheet" href="./deepseek-v4-1-flash-timeline.css?v=levels-1" />
+    <script src="./deepseek-v4-1-flash-series.js?v=levels-1" defer></script>
     <script src="./deepseek-v4-1-flash-model.js?v=20261102" defer></script>
     <script src="./deepseek-v4-1-flash-shapes.js" defer></script>
-    <script src="./deepseek-v4-1-flash-schedule.js" defer></script>
-    <script src="./deepseek-v4-1-flash-training.js" defer></script>
-    <script src="./deepseek-v4-1-flash-lab.js?v=series-1" defer></script>
+    <script src="./deepseek-v4-1-flash-schedule.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-training.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-calibration.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-timeline.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-roofline.js?v=levels-1" defer></script>
+    <script src="./deepseek-v4-1-flash-lab.js?v=levels-1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to the study</a>
@@ -37,7 +42,7 @@
         <div class="eyebrow">DeepSeek V4.1 Flash studies / 03</div>
         <h1>The GB300 roofline</h1>
         <p class="dek">
-          Hold tokens per update fixed. See how the fastest layout changes with document length, expert placement and communication overlap.
+          Which recipe finishes an update first? Start with the layouts that fit, then see whether measured kernel times change the answer.
         </p>
         <div class="stats" role="group" aria-label="Roofline reference figures">
           <div class="stat"><strong>64</strong><span>GB300s by default</span></div>
@@ -46,13 +51,15 @@
           <div class="stat"><strong>3</strong><span>checkpoint policies</span></div>
         </div>
         <p class="disclosure">
-          These are analytical estimates for the <a href="./deepseek-v4-1-flash.html">Flash text model</a>. The calculator uses the same
-          <a href="./deepseek-v4-1-flash-memory.html#recipes">memory limits</a> as Study 02. Edit the rates to match your hardware.
+          Both estimates use the <a href="./deepseek-v4-1-flash.html#training-shapes">same local shapes</a> and
+          <a href="./deepseek-v4-1-flash-memory.html#recipes">memory limits</a>. Calibration uses timings you provide. A
+          <a href="#reference">published training run</a> gives a separate check on the scale of the prediction.
         </p>
         <nav class="study-links" aria-label="Jump to a section">
-          <a href="#recipes">Recipe calculator</a><a href="#update">Update cost</a><a href="#context">8K and 64K</a
-          ><a href="#gemms">Matrix roofline</a><a href="#attention-cost">Attention</a><a href="#pipeline">Pipeline traffic</a
-          ><a href="#validation">Validation</a><a href="#sources">Sources</a>
+          <a href="#recipes">Recipe calculator</a><a href="#calibration">Calibration</a><a href="#update">Update cost</a
+          ><a href="#context">8K and 64K</a><a href="#gemms">Matrix roofline</a><a href="#attention-cost">Attention</a
+          ><a href="#pipeline">Pipeline traffic</a><a href="#timeline">Schedule</a><a href="#reference">Measured run</a
+          ><a href="#harness">Recipe harness</a><a href="#sources">Sources</a>
         </nav>
       </header>
       <main id="main" tabindex="-1">
@@ -65,6 +72,24 @@
             pipeline parallelism (PP), shards state with fully sharded data parallelism (FSDP) and sends tokens to their experts with expert
             parallelism (EP).
           </p>
+          <div class="flash-split flash-levels">
+            <div>
+              <span class="label">Level 1 / Analytical</span>
+              <h3>How fast could it run?</h3>
+              <p>
+                For each local matrix multiply, take the longer of arithmetic time and HBM time. Add the exposed communication and pipeline waits. At
+                the default settings FSDP64 leads interleaved PP2 by about 0.31 seconds per update.
+              </p>
+            </div>
+            <div>
+              <span class="label">Level 2 / Calibrated</span>
+              <h3>Does that lead survive measurement?</h3>
+              <p>
+                Replace individual costs with timings from the same workload. Run the schedule again with the same checkpoint policy. A slower expert
+                kernel can expose a new bottleneck or hide a collective. Keep a full training step for validation.
+              </p>
+            </div>
+          </div>
           <div class="flash-lab card" id="recipes">
             <div class="flash-heading">
               <div>
@@ -76,6 +101,49 @@
             <form id="flash-config"></form>
             <p id="flash-adjust" role="status" class="note"></p>
             <p class="note" id="flash-sizing"></p>
+            <div id="calibration">
+              <div class="flash-heading">
+                <h3>Timing model</h3>
+                <div class="flash-presets" role="group" aria-label="Timing model">
+                  <button type="button" data-level="analytical" aria-pressed="true">Analytical</button>
+                  <button type="button" data-level="calibrated" aria-pressed="false">Calibrated</button>
+                  <button type="button" data-level="both" aria-pressed="false">Compare both</button>
+                </div>
+              </div>
+              <p id="flash-profile-status" class="note" role="status"></p>
+              <div id="flash-profile-controls">
+                <div class="flash-presets">
+                  <button type="button" id="flash-template">Download timing template</button>
+                  <button type="button" id="flash-import">Load profile</button>
+                  <input type="file" hidden accept="application/json,.json" id="flash-file" aria-label="Local timing profile" />
+                  <button type="button" id="flash-save">Save profile</button>
+                  <button type="button" id="flash-clear">Clear profile</button>
+                  <a href="#harness">Measurement guide</a>
+                </div>
+                <details id="flash-editor">
+                  <summary>Enter or inspect one measurement</summary>
+                  <p id="flash-edit-recipe" class="note"></p>
+                  <form id="flash-edit-form">
+                    <div class="flash-fields">
+                      <label>Component<select id="flash-family"></select></label>
+                      <label>Benchmark<select id="flash-event"></select></label>
+                    </div>
+                    <p class="note" id="flash-event-detail"></p>
+                    <div class="flash-fields">
+                      <label>Profile source<input type="text" id="flash-source" placeholder="Run ID or trace" required /></label>
+                      <label><span id="flash-unit">Duration in µs</span><input type="number" step="any" id="flash-measurement" required /></label>
+                      <button class="small-button" type="submit">Apply timing</button>
+                      <button class="small-button" type="button" id="flash-remove">Remove timing</button>
+                    </div>
+                  </form>
+                  <p class="note">
+                    All entries share one source. Matching shapes reuse a measurement wherever they occur. The profile stays on this page. Save it
+                    before leaving or changing workloads.
+                  </p>
+                </details>
+                <p class="flash-alert" id="flash-error" role="alert"></p>
+              </div>
+            </div>
             <div id="flash-verdict" class="flash-verdict" aria-live="polite"></div>
             <div class="table-wrap">
               <table class="flash-results">
@@ -89,8 +157,8 @@
                     <th scope="col">Microbatches</th>
                     <th scope="col">Policy</th>
                     <th scope="col">Peak GPU</th>
-                    <th scope="col">Update</th>
-                    <th scope="col">Tokens/s/GPU</th>
+                    <th scope="col" id="flash-time-column">Update</th>
+                    <th scope="col" id="flash-rate-column">Tokens/s/GPU</th>
                   </tr>
                 </thead>
                 <tbody id="flash-ranking"></tbody>
@@ -98,8 +166,9 @@
             </div>
             <p class="note">
               Each row uses the same update size. 1F1B alternates one forward with one backward after warmup. V2 interleaves two chunks per rank.
-              Choose a layout to inspect it below. “Compare all” shows the fastest policy within both GPU and host budgets. When none fit, it shows
-              the lowest GPU budget and excludes that layout from the time ranking. All times are analytic estimates.
+              Choose a layout to inspect it below. “Compare all” keeps the fastest analytical policy that fits for each layout, so both timing models
+              compare the same recipe. If every policy fails, the row shows the smallest GPU footprint. The <a href="#harness">harness</a> can rank
+              every policy independently.
               <a href="#update">Inspect the update &darr;</a>
             </p>
             <noscript>Turn on JavaScript to compare layouts. The worked examples use the fixed shapes given in the text.</noscript>
@@ -119,10 +188,11 @@
               <button type="button" class="small-button" id="flash-best">Inspect first choice</button>
             </div>
             <p class="note" id="flash-shape"></p>
+            <div id="flash-comparison"></div>
             <div class="flash-metrics" aria-live="polite" id="flash-metrics"></div>
-            <div class="flash-split">
+            <div class="flash-split" id="flash-breakdown">
               <div>
-                <h3>Where the time goes</h3>
+                <h3 id="flash-breakdown-title">Where the time goes</h3>
                 <div id="flash-time-bars" class="flash-bars"></div>
               </div>
               <div>
@@ -131,9 +201,17 @@
               </div>
             </div>
             <p class="note" id="flash-sensitivity"></p>
+            <div id="flash-experiment">
+              <h3>How much slower could an expert exchange be?</h3>
+              <p class="note" id="flash-experiment-note"></p>
+              <label for="flash-latency">Extra time per exchange &middot; <output for="flash-latency" id="flash-latency-value"></output></label>
+              <input type="range" min="0" max="500" step="5" value="0" id="flash-latency" />
+              <div id="flash-race"></div>
+              <p class="note" id="flash-race-result" role="status"></p>
+            </div>
             <a href="./deepseek-v4-1-flash-memory.html#ranks">Inspect this layout's memory by rank &rarr;</a>
             <div class="flash-heading">
-              <span class="note">Estimates use editable hardware rates. No training throughput was used to fit them.</span>
+              <span class="note">The export includes the workload, active measurements, per-rank estimates and recipe rankings.</span>
               <button type="button" id="flash-export" class="small-button">Download assumptions and results</button>
             </div>
           </div>
@@ -257,6 +335,17 @@
             <div id="flash-packet"></div>
             <p class="note" id="flash-hops"></p>
           </div>
+          <div class="flash-lab card" id="timeline">
+            <div class="flash-heading">
+              <h3>Follow an update across ranks</h3>
+              <a href="#update">Change layout &uarr;</a>
+            </div>
+            <p>
+              The same forward and backward actions determine <a href="./deepseek-v4-1-flash-memory.html#lifetimes">activation lifetimes</a> and
+              elapsed time. Follow a microbatch across the pipeline to see when a rank waits for another stage.
+            </p>
+            <div id="flash-timeline"></div>
+          </div>
           <details>
             <summary>Reproduce the communication and schedule model</summary>
             <p>
@@ -285,11 +374,38 @@
               filling, draining and stage imbalance.
             </p>
             <p>
-              Offload copies overlap the same chunk's computation up to the host link's one-way limit. The optimizer adds an HBM floor of 28 bytes per
-              local AdamW parameter, reading four FP32 values and writing three. Collective startup, FSDP packing, communication skew, optimizer
-              arithmetic and gradient clipping are unpriced. The estimate covers text training only. Vision and DSpark have different workloads.
+              Offload copies can run alongside the same chunk's computation and FSDP traffic up to the host link's one-way limit. Only the part
+              extending beyond that combined interval adds time. The optimizer adds an HBM floor of 28 bytes per local AdamW parameter, reading four
+              FP32 values and writing three. Collective startup, FSDP packing, communication skew, optimizer arithmetic and gradient clipping are
+              unpriced. The estimate covers text training only. Vision and DSpark have different workloads.
             </p>
           </details>
+        </section>
+        <section id="reference" class="flash-study">
+          <div class="eyebrow">A measured training run</div>
+          <h2>How far is the ceiling from an eager step?</h2>
+          <p>
+            <a href="https://github.com/pytorch/torchtitan/pull/5788">TorchTitan PR #5788</a> reports 100 steps on 64 GB300s, starting from the
+            released checkpoint. The run used FSDP64, EP64, full activation recomputation, AdamW and 4K tokens per rank from C4. Here are four samples
+            after startup.
+          </p>
+          <div class="flash-metrics">
+            <div><strong>203</strong><span>tokens/s/GPU · step 10 · 193 GiB</span></div>
+            <div><strong>213</strong><span>tokens/s/GPU · step 30 · 195 GiB</span></div>
+            <div><strong>216</strong><span>tokens/s/GPU · step 60 · 195 GiB</span></div>
+            <div><strong>207</strong><span>tokens/s/GPU · step 100 · 195 GiB</span></div>
+          </div>
+          <p>
+            At step 100, dividing 4,096 tokens by 207 tokens/s gives <strong>about 19.8 s per update</strong>. Try the
+            <a data-flash-case="reference" href="#update">64-GPU, 4K-per-rank preset</a>. With one 4K document per rank, 262,144 tokens per update and
+            the default rates, the analytical model gives <strong>0.54 s</strong>. The main calculator starts with 16 times as many tokens per update,
+            so its default time answers a different question.
+          </p>
+          <p>
+            The run used an earlier revision before the PR's review fixes and rebase. Document boundaries, the exact memory counter and per-kernel
+            timings are unavailable. The preset assumes a single NVLink domain. The gap gives us a reason to time the eager operations and trace
+            waits. A single step cannot tell us which operations caused it, so the calculator never uses this ratio to scale another recipe.
+          </p>
           <div id="validation" class="flash-validation">
             <h3>What would change the decision?</h3>
             <p>
@@ -312,6 +428,80 @@
               </li>
             </ol>
           </div>
+        </section>
+
+        <section class="flash-study" id="harness">
+          <div class="eyebrow">Recipe harness</div>
+          <h2>How to turn a ranking into an experiment</h2>
+          <p>
+            Start with <a href="./deepseek-v4-1-flash-memory.html#recipes">Memory</a>. Hold the workload fixed, generate the seven layouts with all
+            three checkpoint policies and discard any recipe over either budget. Compare the remaining times. For near ties, measure the costs that
+            differ between the leaders first. On 64 GPUs try the routed matrices at EP64 versus EP32, then time the FSDP collective alone and
+            alongside compute.
+          </p>
+          <details open>
+            <summary>Generate and rank recipes from Node.js</summary>
+            <p>
+              Run this from the site's <a href="https://github.com/shuhuayu/shuhuayu.github.io/tree/main/studies">studies directory</a>. The browser
+              and the script call the same functions. Each output row includes a concrete recipe and the effective EP and DP degrees.
+            </p>
+            <pre class="flash-code"><code>const lab = require("./deepseek-v4-1-flash-calibration.js")
+const config = { world: 64, context: 4096, batch: 4194304 }
+const rows = lab.rank(config)
+const fits = rows.filter(row =&gt; row.fits)
+console.table(fits.map(row =&gt; [
+  row.recipe.pp, row.recipe.vp, row.recipe.policy,
+  row.ep, row.gpuBytes / 2**30, row.analyticalSeconds
+]))
+const profile = lab.template(config)
+console.log(JSON.stringify(profile, null, 2))</code></pre>
+            <p>
+              Set <code>profile.source</code> and fill measured values. Use <code>lab.rank(config, profile)</code> to get <code>calibratedRank</code>,
+              <code>calibratedSeconds</code>, <code>observedSeconds</code> and the measured and missing input names. Check the missing inputs before
+              choosing a winner. Ranks are null for infeasible recipes, and calibrated ranks are also null when no component matches. Rejected rows
+              list the rank, resource and excess bytes in <code>violations</code>. To inspect one recipe, pass <code>row.recipe</code> to
+              <code>evaluateRecipe</code> in the <a href="./deepseek-v4-1-flash-training.js">training model</a>.
+            </p>
+          </details>
+          <details>
+            <summary>What belongs in a timing profile?</summary>
+            <p>
+              Download the <a href="#calibration">timing template</a> for your workload. Record the device, software revision, precision and trace or
+              run ID in <code>source</code>. Use the median of warmed-up measurements and document the sample count. Set only <code>value</code>. A
+              null or omitted entry keeps the modeled cost. Durations are in microseconds per invocation unless otherwise marked.
+            </p>
+            <ul class="flash-method">
+              <li>
+                <strong>Matrix multiplies.</strong> Measure all groups together for the indicated local M, K and N. Input and weight gradients have
+                separate entries. Replay uses the forward duration again. The LM head runs once per microbatch.
+              </li>
+              <li>
+                <strong>Attention.</strong> Separate the main gather kernel from the search, selected scores and teacher. The backward entry includes
+                replay. Ratio 0 means local attention, 2 means pooled pairs and 1 means token-level keys.
+              </li>
+              <li>
+                <strong>Other layer work.</strong> Sum exclusive time for operations such as normalization, routing and casts per layer and pass.
+                Exclude time already charged to another entry. These costs start at zero.
+              </li>
+              <li>
+                <strong>Transfers.</strong> Record one EP exchange, one pipeline packet or one aggregate gather or reduction for the indicated chunk.
+                Time Engram IDs and forward vectors separately. For the Engram backward entry, sum the replay lookup and the gradient exchange. EP and
+                Engram sizes exclude local traffic. Ring sizes describe the full unsharded payload. Measure standalone service before overlap.
+              </li>
+              <li>
+                <strong>Overlap.</strong> For each direction with PP1, divide the concurrent time for the same amount of work by its solo time for
+                both compute and collectives. Use factors of at least 1. Serialized mode ignores them.
+              </li>
+              <li>
+                <strong>Optimizer and step.</strong> Measure the local AdamW update in microseconds. Record a complete training step in seconds for
+                the exact layout and policy. It stays independent of both predictions.
+              </li>
+            </ul>
+            <p>
+              Changing the GPU count, domain, EP cap, document size, packing or update size requires a matching profile. Timings assume the same
+              implementation across the compared recipes. Recheck them if the hardware or code changes.
+            </p>
+          </details>
         </section>
 
         <section class="sources" id="sources">
