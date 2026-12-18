@@ -10,11 +10,12 @@
     />
     <link rel="canonical" href="https://shuhuayu.github.io/studies/qwen3-8-flash-next-memory.html" />
     <title>Memory: Qwen3.8-Flash-Next on 16 GB300s</title>
-    <link rel="stylesheet" href="./qwen3-8-flash-next-memory.css?v=memory-1" />
-    <link rel="stylesheet" href="./qwen3-8-flash-next-series.css?v=memory-1" />
+    <link rel="stylesheet" href="./qwen3-8-flash-next-memory.css?v=series-2" />
+    <link rel="stylesheet" href="./qwen3-8-flash-next-series.css?v=series-2" />
+    <script src="./qwen3-8-flash-next-series.js" defer></script>
     <script src="./qwen3-8-flash-next-accounting.js?v=memory-1" defer></script>
     <script src="./qwen3-8-flash-next-memory-model.js?v=memory-1" defer></script>
-    <script src="./qwen3-8-flash-next-memory.js?v=memory-1" defer></script>
+    <script src="./qwen3-8-flash-next-memory.js?v=series-2" defer></script>
   </head>
   <body>
     <main class="page">
@@ -24,33 +25,34 @@
         <a href="./qwen3-8-flash-next-memory.html" aria-current="page">02 / Memory</a>
         <a href="./qwen3-8-flash-next-roofline.html">03 / Roofline</a>
         <div class="series-actions">
-          <button id="theme-toggle" type="button">Dark</button>
+          <button class="small-button" id="theme-toggle" type="button" aria-label="Switch to dark theme">Dark</button>
+          <button class="small-button" id="print-page" type="button">Print</button>
         </div>
       </nav>
-      <header>
+      <header class="hero">
         <div class="eyebrow">Qwen3.8-Flash-Next studies / 02</div>
-        <h1>Memory: Qwen3.8-Flash-Next<br />on 16 GB300s</h1>
+        <h1>Qwen3.8-Flash-Next<br />Memory on 16 GB300s</h1>
         <p class="dek">
           A 125B-A6B decoder with a 51-billion-parameter lookup table. The table is free to compute and expensive to keep. The question is which GPU
           keeps it, and what else is live there at the same time.
         </p>
-        <div class="headline-stats">
-          <div><strong>176.94B</strong><span>trainable text-decoder parameters</span></div>
-          <div><strong>16</strong><span>GB300 GPUs, one NVLink domain</span></div>
-          <div><strong>288 GiB</strong><span>HBM3e per GPU (eight 36-GiB stacks)</span></div>
-          <div><strong id="hero-bill">2.13 TiB</strong><span>logical FP32 update state</span></div>
-        </div>
-        <p class="scope">
+        <p class="disclosure">
           Anchor recipe: PP2 with interleaved 1F1B and two virtual stages per rank, DP-shard8 / EP8 / TP1 / CP1, 16 microbatches of 16,384 packed
           tokens per DP rank (documents split at 4K), full layer recompute, Dist-MoE with an activation-slot capacity factor of 0.5, DistMuon plus
           AdamW plus Adam for the PLE table, FP32 master weights and gradient reduction, BF16 compute. No vision encoder, no MTP head. Every number on
           this page is derived from shapes, dtypes and schedules; none is measured.
         </p>
-        <nav class="jump-links" aria-label="Sections">
+        <nav class="study-links" aria-label="Jump to a section">
           <a href="#precision">Precision policy</a><a href="#state">The state bill</a><a href="#ownership">Ownership</a><a href="#lab">Memory lab</a
           ><a href="#tensors">Tensor anatomy</a><a href="#workspaces">Temporary memory</a><a href="#pipeline">Pipeline lifetimes</a
           ><a href="#fitdeck">Fitting it</a><a href="#notes">Notes</a>
         </nav>
+        <div class="stats" aria-label="Reference recipe figures">
+          <div class="stat"><strong>176.94B</strong><span>trainable text-decoder parameters</span></div>
+          <div class="stat"><strong>16</strong><span>GB300 GPUs, one NVLink domain</span></div>
+          <div class="stat"><strong>288 GiB</strong><span>HBM3e per GPU (eight 36-GiB stacks)</span></div>
+          <div class="stat"><strong id="hero-bill">2.13 TiB</strong><span>logical FP32 update state</span></div>
+        </div>
       </header>
 
       <section id="precision">

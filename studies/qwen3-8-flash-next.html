@@ -15,28 +15,30 @@
     />
     <meta property="og:type" content="article" />
     <link rel="canonical" href="https://shuhuayu.github.io/studies/qwen3-8-flash-next.html" />
-    <link rel="stylesheet" href="./qwen3-8-flash-next.css?v=20261103" />
+    <link rel="stylesheet" href="./qwen3-8-flash-next.css?v=series-2" />
+    <link rel="stylesheet" href="./qwen3-8-flash-next-series.css?v=series-2" />
+    <script src="./qwen3-8-flash-next-series.js" defer></script>
     <script src="./qwen3-8-flash-next-model.js?v=20261103" defer></script>
-    <script src="./qwen3-8-flash-next.js?v=20261103" defer></script>
+    <script src="./qwen3-8-flash-next.js?v=series-2" defer></script>
     <script src="./qwen3-8-flash-next-walkthrough.js?v=20261103" defer></script>
     <title>Qwen3.8-Flash-Next, one token at a time</title>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to the study</a>
     <div class="page">
-      <nav class="topline" aria-label="Page navigation">
+      <nav class="series" aria-label="Qwen3.8-Flash-Next series">
         <a href="../blogs/">Blogs</a>
-        <a href="./qwen3-8-flash-next.html" class="current" aria-current="page">01 / Architecture</a>
+        <a href="./qwen3-8-flash-next.html" aria-current="page">01 / Architecture</a>
         <a href="./qwen3-8-flash-next-memory.html">02 / Memory</a>
         <a href="./qwen3-8-flash-next-roofline.html">03 / Roofline</a>
-        <div class="actions">
+        <div class="series-actions">
           <button class="small-button" id="theme-toggle" type="button" aria-label="Switch to dark theme">Dark</button>
           <button class="small-button" id="print-page" type="button">Print</button>
         </div>
       </nav>
 
       <header class="hero">
-        <div class="eyebrow">Sequence &middot; depth &middot; lexical memory</div>
+        <div class="eyebrow">Qwen3.8-Flash-Next studies / 01</div>
         <h1>Qwen3.8-Flash-Next,<br />one token at a time</h1>
         <p class="dek">
           Follow a token from its embedding through four residual streams, recurrent history, sparse attention, and learned phrase memory. Then name
@@ -62,7 +64,7 @@
           <a href="#cache">Cache scaling</a>
           <a href="#sources">Sources</a>
         </nav>
-        <div class="stats" aria-label="Released model specifications">
+        <div class="stats architecture-stats" aria-label="Released model specifications">
           <div class="stat"><strong>125B / 6B</strong><span>published backbone / active labels</span></div>
           <div class="stat"><strong>51.2B</strong><span>additional lexical table weights</span></div>
           <div class="stat"><strong>36 + 12</strong><span>GDN + QSA layers</span></div>

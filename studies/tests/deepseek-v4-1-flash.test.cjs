@@ -1,6 +1,40 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { existsSync, readFileSync } = require("node:fs");
+const { join } = require("node:path");
 const M = require("../deepseek-v4-1-flash-model.js");
+
+test("Blogs opens Architecture and the three studies have reciprocal navigation and valid local links", () => {
+  const dir = join(__dirname, "..");
+  const pages = {
+    "./deepseek-v4-1-flash.html": "01 / Architecture",
+    "./deepseek-v4-1-flash-memory.html": "02 / Memory",
+    "./deepseek-v4-1-flash-roofline.html": "03 / Roofline",
+  };
+  const blogs = readFileSync(join(dir, "../_pages/blogs.md"), "utf8");
+  assert.deepEqual(blogs.match(/\/studies\/deepseek-v4-1-flash\S*/g), ["/studies/deepseek-v4-1-flash.html"]);
+
+  for (const page of Object.keys(pages)) {
+    const source = readFileSync(join(dir, page), "utf8");
+    const nav = source.match(/<nav class="series"[^>]*>([\s\S]*?)<\/nav>/)[1];
+    const links = [...nav.matchAll(/<a\s[^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
+    const labels = links.map(([, href, label]) => [href, label.trim()]);
+    const active = links.filter(([tag]) => tag.includes('aria-current="page"'));
+    assert.deepEqual(labels, [["../blogs/", "Blogs"], ...Object.entries(pages)], page);
+    assert.deepEqual(
+      active.map(([, href]) => href),
+      [page],
+      page
+    );
+
+    for (const [, link] of source.matchAll(/(?:href|src)="((?:#|\.\/)[^"]+)"/g)) {
+      const [path, id] = link.split("#");
+      const target = join(dir, path.split("?")[0] || page);
+      assert.ok(existsSync(target), page + " -> " + link);
+      if (id) assert.ok((path ? readFileSync(target, "utf8") : source).includes('id="' + id + '"'), page + " -> " + link);
+    }
+  }
+});
 
 test("the released 40-layer architecture has four KV owners and eight index producers", () => {
   assert.deepEqual(

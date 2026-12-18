@@ -10,12 +10,13 @@
     />
     <link rel="canonical" href="https://shuhuayu.github.io/studies/qwen3-8-flash-next-roofline.html" />
     <title>Roofline: Qwen3.8-Flash-Next on 16 GB300s</title>
-    <link rel="stylesheet" href="./qwen3-8-flash-next-memory.css?v=roofline-1" />
-    <link rel="stylesheet" href="./qwen3-8-flash-next-series.css?v=roofline-1" />
-    <link rel="stylesheet" href="./qwen3-8-flash-next-roofline.css?v=roofline-1" />
+    <link rel="stylesheet" href="./qwen3-8-flash-next-memory.css?v=series-2" />
+    <link rel="stylesheet" href="./qwen3-8-flash-next-series.css?v=series-2" />
+    <link rel="stylesheet" href="./qwen3-8-flash-next-roofline.css?v=series-2" />
+    <script src="./qwen3-8-flash-next-series.js" defer></script>
     <script src="./qwen3-8-flash-next-accounting.js?v=roofline-1" defer></script>
     <script src="./qwen3-8-flash-next-roofline-model.js?v=roofline-1" defer></script>
-    <script src="./qwen3-8-flash-next-roofline.js?v=roofline-1" defer></script>
+    <script src="./qwen3-8-flash-next-roofline.js?v=series-2" defer></script>
   </head>
   <body>
     <main class="page">
@@ -25,33 +26,34 @@
         <a href="./qwen3-8-flash-next-memory.html">02 / Memory</a>
         <a href="./qwen3-8-flash-next-roofline.html" aria-current="page">03 / Roofline</a>
         <div class="series-actions">
-          <button id="theme-toggle" type="button">Dark</button>
+          <button class="small-button" id="theme-toggle" type="button" aria-label="Switch to dark theme">Dark</button>
+          <button class="small-button" id="print-page" type="button">Print</button>
         </div>
       </nav>
-      <header>
+      <header class="hero">
         <div class="eyebrow">Qwen3.8-Flash-Next studies / 03</div>
-        <h1>Roofline: Qwen3.8-Flash-Next<br />on 16 GB300s</h1>
+        <h1>Qwen3.8-Flash-Next<br />Roofline on 16 GB300s</h1>
         <p class="dek">
           Six billion activated parameters per token, 51 billion that cost no FLOPs at all, and a router that sends ten copies of every token across
           NVLink. This study turns the shapes from study 01 and the lifetimes from study 02 into an analytic ceiling for one recipe.
         </p>
-        <div class="headline-stats">
-          <div><strong>6.67B</strong><span>activated parameters per token</span></div>
-          <div><strong>42.39</strong><span>model GFLOP per token (TorchTitan convention)</span></div>
-          <div><strong id="hero-tps">30,457</strong><span>recipe roofline, tokens/s/GPU</span></div>
-          <div><strong id="hero-tflops">1,291</strong><span>model TFLOP/s/GPU at that ceiling</span></div>
-        </div>
-        <p class="scope">
+        <p class="disclosure">
           Anchor recipe, as in study 02: 16 GB300s in one NVLink domain, PP2 with interleaved 1F1B and two virtual stages, DP-shard8 / EP8, 16
           microbatches of 16,384 packed tokens per DP rank in 4K documents, full layer recompute, Dist-MoE with slot factor 0.5, BF16 compute. The
           result is an optimistic analytic ceiling: FLOPs over practical compute rates, operand bytes over HBM, payload bytes over NVLink, plus the
           nominal pipeline bubble. Communication is priced byte by byte but assumed to overlap perfectly with compute, so it sets the step only if it
           exceeds compute. No measured throughput is used as an input or shown as a comparison.
         </p>
-        <nav class="jump-links" aria-label="Sections">
+        <nav class="study-links" aria-label="Jump to a section">
           <a href="#hardware">Hardware inputs</a><a href="#calculator">Recipe calculator</a><a href="#flops">Counting FLOPs</a
           ><a href="#bytes">Counting bytes</a><a href="#pipeline">Pipeline cost</a><a href="#muon">Muon cost</a><a href="#notes">Notes</a>
         </nav>
+        <div class="stats" aria-label="Reference recipe figures">
+          <div class="stat"><strong>6.67B</strong><span>activated parameters per token</span></div>
+          <div class="stat"><strong>42.39</strong><span>model GFLOP per token (TorchTitan convention)</span></div>
+          <div class="stat"><strong id="hero-tps">30,457</strong><span>recipe roofline, tokens/s/GPU</span></div>
+          <div class="stat"><strong id="hero-tflops">1,291</strong><span>model TFLOP/s/GPU at that ceiling</span></div>
+        </div>
       </header>
 
       <section id="hardware">
