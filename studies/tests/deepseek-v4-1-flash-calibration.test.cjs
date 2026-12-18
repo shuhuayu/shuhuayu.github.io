@@ -87,3 +87,18 @@ test("a slower kernel cannot shrink the total by hiding the same time twice unde
   const slower = evaluateRecipe(recipe, (family, name, value) => (family === "matrix" ? value * 1.1 : value));
   assert.ok(slower.seconds >= normal.seconds - 1e-10);
 });
+
+test("calibration charges dispatch metadata once per dispatch and rejects different exchange strategies", () => {
+  const dispatch = catalog.entries.find((e) => e.name.startsWith("Dispatch metadata · EP64"));
+  const profile = sample([{ ...dispatch, value: 100 }]);
+  const rows = rank({}, profile).filter((r) => r.recipe.pp === 1);
+  for (const r of rows) {
+    const calls = r.recipe.policy === "retain" ? 1 : 2;
+    const overhead = r.microbatches * 40 * calls * 100e-6;
+    assert.ok(Math.abs(r.calibratedSeconds - r.analyticalSeconds - overhead) < 1e-10);
+    assert.equal(r.gpuHeadroomBytes, r.recipe.capacity * 2 ** 30 - r.gpuBytes);
+    assert.equal(r.hostHeadroomBytes, r.recipe.host * 2 ** 30 - r.hostBytes);
+  }
+  assert.throws(() => rank({ exchange: "balanced" }, profile), /Workload mismatch/);
+  assert.throws(() => rank({ optimizer: "mixed" }, profile), /Workload mismatch/);
+});

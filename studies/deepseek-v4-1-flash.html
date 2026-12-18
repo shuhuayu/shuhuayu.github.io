@@ -10,15 +10,15 @@
     <meta name="robots" content="noindex, follow" />
     <title>DeepSeek V4.1 Flash · Model</title>
     <link rel="canonical" href="https://shuhuayu.github.io/studies/deepseek-v4-1-flash.html" />
-    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=levels-1" />
-    <link rel="stylesheet" href="./kimi-k3-series.css" />
-    <script src="./deepseek-v4-1-flash-series.js?v=levels-1" defer></script>
-    <script src="./deepseek-v4-1-flash-model.js?v=20261102" defer></script>
-    <script src="./deepseek-v4-1-flash.js?v=series-1" defer></script>
-    <script src="./deepseek-v4-1-flash-shapes.js" defer></script>
-    <script src="./deepseek-v4-1-flash-schedule.js?v=levels-1" defer></script>
-    <script src="./deepseek-v4-1-flash-training.js?v=levels-1" defer></script>
-    <script src="./deepseek-v4-1-flash-architecture.js?v=levels-1" defer></script>
+    <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=study-2" />
+    <link rel="stylesheet" href="./kimi-k3-series.css?v=study-2" />
+    <script src="./deepseek-v4-1-flash-series.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-model.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-shapes.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-schedule.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-training.js?v=study-2" defer></script>
+    <script src="./deepseek-v4-1-flash-architecture.js?v=study-2" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to the study</a>
@@ -280,9 +280,14 @@
           <div class="eyebrow">Inside a training recipe</div>
           <h2>What runs on one GPU?</h2>
           <p class="section-lede">
-            Each training token visits all 40 layers. Compare L2, which stores an
-            <a href="./deepseek-v4-1-flash-memory.html#engram-traffic">Engram table</a>, with L3, which computes global attention. Then compare L29
-            and L30 to see how much work L30 saves by reusing L29's selection.
+            Compare L2 with L3. L2 stores a large <a href="./deepseek-v4-1-flash-memory.html#engram-traffic">Engram table</a> and uses local
+            attention. L3 has a smaller parameter footprint and starts a global search. Compare L29 and L30 to see the work saved when L30 reuses
+            L29's selection.
+          </p>
+          <p class="note">
+            This text training example uses BF16 matrix multiplies with selected FP32 projections and, by default, FP32 AdamW state. It assumes
+            equal-length documents and balanced routing. The controls in <a href="./deepseek-v4-1-flash-memory.html#recipes">Memory</a> set the recipe
+            for all three studies. DeepSeek's <a href="#optimizers">published pretraining recipe</a> uses three optimizer families.
           </p>
           <noscript>Enable JavaScript to inspect local projections, memory and communication for a training recipe.</noscript>
           <div class="flash-lab card" id="local-inspector" hidden>
@@ -311,12 +316,9 @@
               <p class="note" id="local-traffic"></p>
             </div>
             <p class="note">
-              <a href="./deepseek-v4-1-flash-memory.html#ranks">Memory</a> adds every layer on the rank, live activations and temporary buffers.
-              <a href="./deepseek-v4-1-flash-roofline.html#recipes">Roofline</a> ranks the recipes that fit by estimated
-              <a href="./deepseek-v4-1-flash-roofline.html#update">update time</a>. Inspect
-              <a href="./deepseek-v4-1-flash-roofline.html#gemms">matrix multiplies</a>,
-              <a href="./deepseek-v4-1-flash-roofline.html#attention-cost">attention</a> and
-              <a href="./deepseek-v4-1-flash-roofline.html#pipeline">pipeline transfers</a> to see where the time goes.
+              <a href="./deepseek-v4-1-flash-memory.html#ranks">Memory</a> adds the layers on each rank, live activations and temporary buffers to
+              find which recipes fit. <a href="./deepseek-v4-1-flash-roofline.html#recipes">Roofline</a>
+              ranks those recipes by estimated update time.
             </p>
           </div>
         </section>
@@ -359,11 +361,11 @@
           <details class="shape-note">
             <summary>Token dimensions and training conventions</summary>
             <p class="note">
-              T counts current query/local positions; G counts new global source positions; S counts retained global entries. R = 6T counts routed
-              token-expert assignments. During optimized decoder prefill, the global projection can process the full encoder prompt while the
-              query/local path processes 128 replay positions. Encoder pooling emits only completed pairs, including any carried partial pair.
-              Batch/document boundaries are suppressed here; causal masks preserve them. Deployment can fuse several logical operations into one
-              kernel.
+              T counts query and local positions. G counts new global source positions. S counts retained global entries. R = 6T counts token-expert
+              assignments. During optimized prefill, the decoder's global projection can process the whole prompt while the query and local paths
+              process up to 128 replay positions. The diagram follows the released inference code. Its T control is independent of the training
+              microbatch above. The backward notes explain which values a training implementation would need.
+              <a href="#packing">Document boundaries</a> reset both attention and phrase history.
             </p>
           </details>
           <div class="flow-layout overview" id="flow-layout">
@@ -415,7 +417,10 @@
                   R<sub>j</sub> = &sum;<sub>i=0</sub><sup>3</sup> B<sub>j,i</sub> X<sub>i</sub>
                 </div>
                 <p><code>[4, D] &rarr; [4, D]</code></p>
-                <p class="note">Each row of B specifies how the four incoming streams contribute to one updated residual stream j.</p>
+                <p class="note">
+                  Each row of B gives the contributions to stream j. The released code stores this coefficient as <code>comb[i, j]</code> with the
+                  source first.
+                </p>
               </div>
               <div class="mhc-equation-part" style="--accent: var(--gold)">
                 <h4>C: distribute the new output</h4>
@@ -467,9 +472,12 @@
               </div>
             </div>
             <p class="note mhc-carry-note">
-              <strong>The Single-Pass shift:</strong> the current input uses A<sub>prev</sub>, already available from the preceding sublayer. Input
-              mixing can therefore share a traversal of the residual with prediction of the current A/B/C. L1 starts with A<sub>prev</sub> = [1/4,
-              1/4, 1/4, 1/4]. The two sublayers have separate learned coefficient predictors.
+              The current input uses A<sub>prev</sub> from the preceding sublayer, so one pass over the residual can mix inputs and predict the next
+              coefficients. In L1,
+              <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L1162"
+                >the release initializes</a
+              >
+              A<sub>prev</sub> = [1, 0, 0, 0]. This picks stream zero. All four streams start with the same token embedding.
             </p>
           </article>
           <noscript
@@ -487,8 +495,8 @@
           <div class="eyebrow">04 / Memory ownership and sparse reading</div>
           <h2>CSA2: separate producing, selecting, and reading</h2>
           <p class="section-lede">
-            Each attention layer reads its local window plus at most 512 selected global entries. Main queries are always layer-specific. The three
-            modes decide who makes the global memory and who chooses its positions.
+            L1 and L2 read only the local window. Each of the 38 CSA2 layers reads its own window plus up to 512 global entries. Each makes a new main
+            query. The mode determines who supplies the global memory and who selects the entries.
           </p>
           <div class="table-wrap">
             <table>
@@ -534,7 +542,7 @@
               <h3>Encoder groups compress pairs</h3>
               <p>
                 L3&ndash;8, L9&ndash;14, and L15&ndash;20 each have a separate global store at ratio 2:1. A learned channel-wise softmax pools each
-                pair; groups do not overlap.
+                pair within a document. Each pair uses the first token's rotary position and becomes visible at the second token.
               </p>
             </article>
             <article class="reading-note" style="--accent: var(--decoder)">
@@ -548,11 +556,11 @@
           <div class="search-flow">
             <div class="search-step">
               <span class="label">L21 / initial search</span><strong>Full visible context</strong>
-              <p>Score causally visible positions. Select Top-512 for L21 and score each 8-position block by its maximum.</p>
+              <p>Select up to 512 visible entries for L21. Separately, score each eight-position block by its best visible entry.</p>
             </div>
             <div class="search-step">
               <span class="label">Shared candidate pool</span><strong>&le;16,384</strong>
-              <p>Keep up to 2,048 blocks &times; 8 positions. The pool is larger than the final attention selection.</p>
+              <p>Always keep the newest visible block. Fill up to 2,047 more slots by block score. Mask positions beyond the current token.</p>
             </div>
             <div class="search-step">
               <span class="label">L25 / L29 / L33 / L37</span><strong>&le;512</strong>
@@ -560,10 +568,10 @@
             </div>
           </div>
           <p class="note">
-            The first search still grows with context length. Later decoder searches are bounded by the fixed candidate pool. Reuse layers perform no
-            search. The report introduces the restriction in post-training. TorchTitan's Flash text model also uses this hierarchy for teacher-forced
-            training. The <a href="./deepseek-v4-1-flash-roofline.html#attention-cost">cost of finding positions</a> can keep growing after the number
-            read has saturated.
+            DeepSeek introduced the candidate restriction in post-training and uses it at inference. The pool bounds the number of eligible positions
+            for later searches. L21 still searches the full visible history, so the
+            <a href="./deepseek-v4-1-flash-roofline.html#attention-cost">cost of finding positions</a> can grow even after the number read stops
+            increasing. Reuse layers skip the search entirely.
           </p>
           <div class="selection-example card">
             <span class="label">Worked example / reduced sizes, invented scores</span>
@@ -601,9 +609,9 @@
             <div class="selection-grid" id="selection-grid" aria-label="Numbered global positions and indexer scores"></div>
             <div class="selection-readout" id="selection-readout" aria-live="polite"></div>
             <p class="note">
-              The Full layer keeps candidate blocks 1, 5, and 6 by their maximum visible score. Reindex can choose different positions within those
-              blocks. It cannot add a position outside the candidate pool. Reuse keeps those position IDs and computes new main attention with its own
-              query, local KV, and sink. All 25 visible global entries remain stored.
+              Block 7 stays because it contains the current token, 25. Only that position is visible in the block. Blocks 6 and 1 win the remaining
+              slots with scores of 0.98 and 0.94. L21 can read position 17 from block 5 in its own Top-3, even though L29 must select from the nine
+              visible positions in blocks 1, 6 and 7. L30 uses L29's IDs with its own main query, local KV and sink.
             </p>
           </div>
           <p class="note">
@@ -611,8 +619,10 @@
             latent before RoPE. The core attention still gathers local and selected global latents, with a per-head attention sink.
           </p>
           <p class="source-note">
-            <a href="https://arxiv.org/html/2609.19969v1#S2.SS3">Report &sect;2.3</a> and the released compressor, indexer, and attention
-            implementations.
+            <a href="https://arxiv.org/html/2609.19969v1#S2.SS3">Report &sect;2.3</a> describes the hierarchy. The release
+            <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L603"
+              >pins the newest block</a
+            >. This example counts eligible positions. A dense implementation can compute extra scores before masking them.
           </p>
         </section>
 
@@ -761,7 +771,11 @@
                 <input id="engram-gate" type="range" min="0" max="100" value="60" />
               </label>
             </div>
-            <div class="ngram-grid" id="ngram-grid"></div>
+            <p class="note">
+              Use <code>|</code> for a new document. Try <code>New York</code> and <code>New | York</code>. The second example pads the history before
+              York.
+            </p>
+            <div class="ngram-grid" id="ngram-grid" aria-live="polite"></div>
             <div class="lookup-result">
               <strong>24 fetched vectors &times; 256 channels = 6,144 channels</strong>
               <p class="note">Concatenate 8 hash-head vectors for each of 3 orders. A learned projection produces four keys and one shared value.</p>
@@ -859,8 +873,8 @@
                   <code>gate [T, 4, 1] &times; value [T, 1, D]<br />&rarr; addition [T, 4, D]</code>
                 </p>
                 <p class="note">
-                  m<sub>t</sub> is 1 for text and 0 for image positions. For each stream, its gate scales all D components of the shared V, and that
-                  vector is added to the original X. The four-stream shape is preserved. Image positions receive zero addition.
+                  m<sub>t</sub> is 1 for valid text and 0 for image or padding positions. Each stream's gate scales all D components of the shared V
+                  before the addition to X. The output keeps the four-stream shape.
                 </p>
               </div>
             </div>
@@ -899,8 +913,8 @@
             <article class="reading-note" style="--accent: var(--encoder)">
               <h3>Addresses are available early</h3>
               <p>
-                Lookup addresses depend only on token IDs. Embeddings can be prefetched before a stage runs, overlapping transfers with GPU
-                computation.
+                Compressed token IDs, document boundaries and masks determine lookup addresses. A stage can prefetch the rows while earlier layers
+                compute hidden states.
               </p>
             </article>
             <article class="reading-note" style="--accent: var(--residual)">
@@ -913,8 +927,8 @@
             <article class="reading-note" style="--accent: var(--moe)">
               <h3>Stored model weights, trained end to end</h3>
               <p>
-                Engram entries persist across requests as model parameters. Training updates selected rows; inference reads them. KV caches instead
-                hold request-specific activations.
+                A lookup sends gradients to its selected rows. A row with no fresh gradient can still change through optimizer momentum. The table
+                persists across requests. KV caches hold request-specific activations.
               </p>
             </article>
           </div>
@@ -1063,10 +1077,36 @@ output = w2(hidden.to(input_dtype))</code></pre>
           <div class="eyebrow">08 / Systems and evidence</div>
           <h2>Train all 40 layers and return gradients to their sources</h2>
           <p class="section-lede">
-            The report pre-trains on 45T multimodal tokens, using sparse attention from the start at 64K context. Context expands to 1M at 34T tokens.
-            During ordinary next-token pre-training, every position passes through all 40 layers. Shared KV must reach its consumers, and their
-            gradients must return to its producer. Each active pipeline microbatch needs its own state through forward, recomputation, and backward.
+            DeepSeek used sparse attention throughout pretraining on 45T multimodal tokens. Every prediction position visits all 40 layers. A training
+            system must track which layers read each shared tensor and return their gradients to the producer. That accounting changes as features
+            enter the model.
           </p>
+          <div class="training-grid">
+            <article class="card">
+              <span class="label">Pretraining</span>
+              <h3>Predict at every position</h3>
+              <p>
+                DeepSeek started at 64K context and extended it to 1M after 34T tokens. Each decoder query needs its own causal view of the encoder's
+                memory.
+              </p>
+            </article>
+            <article class="card">
+              <span class="label">Post-training</span>
+              <h3>Learn with serving constraints</h3>
+              <p>
+                The deeper decoder indexers learn to search inside L21's candidate pool. DeepSeek also introduces FP4 quantization-aware training for
+                global KV and simulates bounded replay.
+              </p>
+            </article>
+            <article class="card">
+              <span class="label">Inference</span>
+              <h3>Reuse the prompt</h3>
+              <p>
+                Optimized prefill builds global memory for the prompt and runs only its tail through the decoder. Each new decode token then visits
+                all 40 layers.
+              </p>
+            </article>
+          </div>
           <h3 id="v4-comparison" class="subsection-title">What changes from DeepSeek V4 Flash?</h3>
           <div class="table-wrap">
             <table>
@@ -1097,7 +1137,7 @@ output = w2(hidden.to(input_dtype))</code></pre>
                 <tr>
                   <td>Global attention</td>
                   <td>CSA: 4:1 compression + Top-512; HCA: 128:1 compression + dense reading</td>
-                  <td>CSA2 throughout: 2:1 encoder / 1:1 decoder, each with sparse global reading</td>
+                  <td>CSA2 at L3&ndash;40 with 2:1 encoder and 1:1 decoder stores, both read sparsely</td>
                   <td>Gathered-attention math remains useful; compressor ratios, memory sources, and control flow change.</td>
                 </tr>
                 <tr>
@@ -1240,8 +1280,8 @@ output = w2(hidden.to(input_dtype))</code></pre>
                   <td>Track all consumers per microbatch; return and sum gradients under the relevant objective.</td>
                 </tr>
                 <tr>
-                  <td>Top-K / candidate IDs</td>
-                  <td>Full and Reindex producers</td>
+                  <td>Top-K IDs and decoder candidates</td>
+                  <td>Full and Reindex choose Top-K. Only L21 builds the candidate pool.</td>
                   <td>Selection for query positions, shared with later consumers</td>
                   <td>Keep IDs for gather/scatter backward, or recompute them. IDs themselves are not differentiable.</td>
                 </tr>
@@ -1254,60 +1294,23 @@ output = w2(hidden.to(input_dtype))</code></pre>
               </tbody>
             </table>
           </div>
-          <h3 class="subsection-title">How TorchTitan implements V4.1</h3>
+          <h3 class="subsection-title" id="packing">What happens at a document boundary?</h3>
           <p>
-            The <a href="https://github.com/pytorch/torchtitan/pull/5788">text model</a> loads the released FP8 and FP4 weights into floating-point
-            training tensors. It gives each data-parallel rank a permanent slice of each local Engram table. A lookup exchanges row IDs and vectors
-            with the owners. The <a href="./deepseek-v4-1-flash-memory.html#engram-traffic">size of that exchange</a> depends on the number of owners
-            as well as the number of tokens.
+            Pack documents of three and five tokens into eight slots. Every projection that takes one row per input token still processes eight rows.
+            The encoder can form only three complete pairs in each global store, because a pair cannot span two documents.
           </p>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Piece</th>
-                  <th scope="col">Reusable foundation</th>
-                  <th scope="col">Flash training path</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Attention kernel</td>
-                  <td>Gather local + selected global latents and normalize with the sink</td>
-                  <td>Pass shared KV and supplied selections to gather attention. Simulated low precision keeps floating-point storage.</td>
-                </tr>
-                <tr>
-                  <td>Compressor / indexer</td>
-                  <td>Projection, normalization, pooling, and Top-K primitives</td>
-                  <td>Ratio 2 encoder / ratio 1 global decoder; new indexer K source, three modes, hierarchical candidates</td>
-                </tr>
-                <tr>
-                  <td>MoE / residuals</td>
-                  <td>Routed and shared experts; Sinkhorn and residual combination math</td>
-                  <td>Modality-specific routing biases; carried Single-Pass mHC input coefficients</td>
-                </tr>
-                <tr>
-                  <td>Model / distributed runtime</td>
-                  <td>Common decoder, linear, normalization, and sharding infrastructure</td>
-                  <td>
-                    <a href="https://github.com/pytorch/torchtitan/pull/5790">Tensor parallelism</a> with optional sequence sharding and
-                    <a href="https://github.com/pytorch/torchtitan/pull/5791">text pipelines</a> with seven statically sized boundary tensors
-                  </td>
-                </tr>
-                <tr>
-                  <td>Engram / vision / drafter</td>
-                  <td>Embedding, ViT, and transformer building blocks</td>
-                  <td>
-                    Row-owned tables, <a href="https://github.com/pytorch/torchtitan/pull/5789">DeepSeek-ViT and image routing</a>, and separate
-                    DSpark training on a frozen backbone
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="formula">
+            A1 A2 &nbsp; A3 &nbsp; | &nbsp; B1 B2 &nbsp; B3 B4 &nbsp; B5<br />
+            floor(3/2) + floor(5/2) = 1 + 2 = 3 complete pairs in total
           </div>
+          <p>
+            At B1 the local window starts again. The first global pair in B becomes available at B2. A's final token never pairs with B1, and
+            <a href="#engram">Engram</a> pads B1's missing history. A fixed-size buffer can still reserve four pair slots.
+          </p>
           <p class="note">
-            In the V4 wrapper, ratio 1 selects local attention alone. In V4.1, L21 uses ratio 1 to build a full-resolution global pool. The decoder
-            shares it through L40. A ratio by itself can no longer tell the kernel which memory to read.
+            The <a href="#training-shapes">per-GPU example</a> packs equal, even-length documents. Change the number and length of documents in
+            <a href="./deepseek-v4-1-flash-memory.html#recipes">Memory</a> to compare one 8K document with two 4K documents. The projection shapes
+            match, but each search stays within its document.
           </p>
           <h3 class="subsection-title" id="evidence">Read the savings with their scope attached</h3>
           <div class="table-wrap">
@@ -1373,9 +1376,9 @@ output = w2(hidden.to(input_dtype))</code></pre>
             </article>
           </div>
           <p class="source-note">
-            <a href="https://arxiv.org/html/2609.19969v1#S3.SS1">Report &sect;3.1</a> and
-            <a href="https://github.com/pytorch/torchtitan/tree/main/torchtitan/models/deepseek_v4">TorchTitan V4 implementation</a>. The reuse table
-            is an implementation assessment.
+            See <a href="https://arxiv.org/html/2609.19969v1#S3.SS1">report &sect;3.1</a> for distributed training and
+            <a href="https://arxiv.org/html/2609.19969v1#S4.SS2.SSS2">&sect;4.2.2</a> for sample-level attention masking. The packing example
+            illustrates the resulting document boundaries.
           </p>
         </section>
 
@@ -1388,10 +1391,9 @@ output = w2(hidden.to(input_dtype))</code></pre>
             Each of these tables needs just one persistent momentum buffer.
           </p>
           <p class="note">
-            These are DeepSeek's multimodal pretraining settings. The <a href="#training-shapes">per-GPU example</a>,
-            <a href="./deepseek-v4-1-flash-memory.html#optimizer-state">Memory</a> and
-            <a href="./deepseek-v4-1-flash-roofline.html#reference">Roofline</a> follow a separate TorchTitan text run that used AdamW throughout. The
-            calculators assume FP32 moments.
+            These are DeepSeek's multimodal pretraining settings. For the <a href="#training-shapes">text training example</a>,
+            <a href="./deepseek-v4-1-flash-memory.html#optimizer-state">Memory</a> lets you compare the default AdamW budget with a mixed optimizer
+            budget. Both assume FP32 master weights, gradients and moment buffers.
           </p>
           <div class="table-wrap">
             <table>
@@ -1859,13 +1861,13 @@ output = w2(hidden.to(input_dtype))</code></pre>
               <li>A adds dG<sub>A</sub>, then backpropagates the sum through the L21 projection into its weights and H20.</li>
             </ol>
             <p class="note" id="infra-pp-caption">
-              Receiving GPUs hold the needed copies or shards of the same logical G21. Hidden-state gradients also follow the normal chain. The full
-              payload may include routing metadata and carried mHC coefficients. Integer selection IDs have no gradient. This diagram shows decoder KV
-              sharing; encoder sharing groups have their own source layers.
+              The diagram follows G21. A full <a href="./deepseek-v4-1-flash-roofline.html#pipeline">pipeline transfer</a> can also carry the mHC
+              input mix, indexer keys, selected IDs and scores, and candidate IDs. Gradients flow through hidden states and shared floating-point
+              values. Integer IDs carry no gradient.
             </p>
           </figure>
           <article class="infra-validation card">
-            <span class="label">Useful checks for a model port</span>
+            <span class="label">Checks for a training or serving system</span>
             <h3>Check math, distributed gradients, and serving behavior separately</h3>
             <div class="table-wrap">
               <table>
@@ -1896,7 +1898,9 @@ output = w2(hidden.to(input_dtype))</code></pre>
                   </tr>
                   <tr>
                     <td>Reproducibility</td>
-                    <td>Independent strict deterministic launches with exact full-precision loss and grad_norm, followed by a golden replay.</td>
+                    <td>
+                      Repeat a run with a fixed seed and deterministic operations. Compare the full-precision loss and gradient norm at each step.
+                    </td>
                   </tr>
                   <tr>
                     <td>Serving savings</td>
@@ -1914,8 +1918,8 @@ output = w2(hidden.to(input_dtype))</code></pre>
           </article>
           <p class="source-note">
             <a href="https://arxiv.org/html/2609.19969v1#S3">Report &sect;3</a>, with architecture details in
-            <a href="https://arxiv.org/html/2609.19969v1#S2">&sect;2</a>. The infrastructure tasks and port-validation table are implementation
-            assessments. The report's 72-hour global retention and 10% host-DRAM SWA pool are deployment settings.
+            <a href="https://arxiv.org/html/2609.19969v1#S2">&sect;2</a>. The implementation checks above are suggestions for verifying these
+            mechanisms. The report's 72-hour global retention and 10% host-DRAM SWA pool are deployment settings.
           </p>
         </section>
 
@@ -2087,21 +2091,10 @@ output = w2(hidden.to(input_dtype))</code></pre>
               used in the architecture and systems comparison.
             </li>
             <li>
-              The
-              <a href="https://github.com/pytorch/torchtitan/tree/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/models/deepseek_v4_1"
-                >TorchTitan text model</a
-              >
-              supplies the layer shapes, attention work and pipeline boundary contract. The
-              <a
-                href="https://github.com/pytorch/torchtitan/blob/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/models/common/ROW_SHARDED_EMBEDDING.md"
-                >row lookup</a
-              >
-              specifies the fixed request slots.
-            </li>
-            <li>
               The <a href="#training-shapes">per-GPU example</a> shares its <a href="./deepseek-v4-1-flash-shapes.js">projection shapes</a> and
               <a href="./deepseek-v4-1-flash-training.js">cost model</a> with Memory and Roofline. The layer FLOPs count matrix contractions including
-              replay. They exclude elementwise work and the output head. The state includes padding for Engram row shards.
+              replay. They exclude elementwise work and the output head. The state includes padding for Engram row shards. The default assumes the
+              candidate restriction used in post-training. An unrestricted Reindex search is available for comparison.
             </li>
             <li>
               <a href="./kimi-k3.html">The Kimi K3 architecture study</a> supplies this page's presentation style. The logical kernel-diagram format
@@ -2112,6 +2105,10 @@ output = w2(hidden.to(input_dtype))</code></pre>
             The serving examples use one context and one logical model copy. Global KV includes specified quantization scales; local KV counts FP8
             payload. The CED work plot is an equal-layer execution illustration, not a performance benchmark. The CSA2 worked example uses reduced
             sizes and invented scores. Engram controls and the SwiGLU scalar plot illustrate their mechanisms without running model inference.
+          </p>
+          <p>
+            <strong>Which GPU runs out of memory first?</strong> The two Engram tables live at L2 and L15, so splitting the model in half puts both on
+            the encoder side. <a href="./deepseek-v4-1-flash-memory.html#memory">Study 02</a> traces that placement to the peak on each GPU.
           </p>
           <nav class="series-footer" aria-label="DeepSeek V4.1 Flash and related studies">
             <a href="./deepseek-v4-1-flash-memory.html">Next &middot; Study 02 &mdash; Memory &rarr;</a>
