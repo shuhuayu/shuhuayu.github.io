@@ -4,10 +4,10 @@ const { existsSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const M = require("../deepseek-v4-1-flash-model.js");
 
-test("Blogs opens Architecture and the three studies have reciprocal navigation and valid local links", () => {
+test("Blogs opens Model and the three studies have reciprocal navigation and valid local links", () => {
   const dir = join(__dirname, "..");
   const pages = {
-    "./deepseek-v4-1-flash.html": "01 / Architecture",
+    "./deepseek-v4-1-flash.html": "01 / Model",
     "./deepseek-v4-1-flash-memory.html": "02 / Memory",
     "./deepseek-v4-1-flash-roofline.html": "03 / Roofline",
   };
