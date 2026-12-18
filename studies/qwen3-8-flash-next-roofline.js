@@ -294,24 +294,6 @@ Share of the ideal step = ${((100 * stage.muonSeconds) / current.stepSeconds).to
     }
   });
 
-  const themeButton = $("theme-toggle");
-  let savedTheme;
-  try {
-    savedTheme = localStorage.getItem("qwen-flash-next-study-theme");
-  } catch {}
-  document.documentElement.classList.toggle("dark", savedTheme === "dark" || (!savedTheme && matchMedia("(prefers-color-scheme: dark)").matches));
-  const themeLabel = () => {
-    themeButton.textContent = document.documentElement.classList.contains("dark") ? "Light" : "Dark";
-  };
-  themeButton.addEventListener("click", () => {
-    document.documentElement.classList.toggle("dark");
-    try {
-      localStorage.setItem("qwen-flash-next-study-theme", document.documentElement.classList.contains("dark") ? "dark" : "light");
-    } catch {}
-    themeLabel();
-  });
-  themeLabel();
-
   setConfig(R.defaults);
   const params = new URLSearchParams(location.hash.slice(1));
   if (params.has("roofline"))

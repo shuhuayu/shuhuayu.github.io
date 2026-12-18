@@ -4,16 +4,10 @@
   --paper-deep: #eee8dc;
   --card: #fffdf8;
   --ink: #171814;
-  --muted: #62635b;
   --line: #d9d3c6;
-  --line-strong: #aaa395;
-  --gdn: #076f64;
-  --gdn-soft: #dff3ef;
   --qsa: #a84b18;
-  --qsa-soft: #fbe8da;
   --moe: #7652b8;
   --moe-soft: #ede6f8;
-  --vision: #2d659a;
   --vision-soft: #e1edf8;
   --residual: #a54161;
   --residual-soft: #f8e2e9;
@@ -27,16 +21,10 @@ html.dark {
   --paper-deep: #20211d;
   --card: #1b1c18;
   --ink: #f1eee5;
-  --muted: #aaa99f;
   --line: #3d3e37;
-  --line-strong: #686961;
-  --gdn: #5dd1c2;
-  --gdn-soft: #173b37;
   --qsa: #f1a06f;
-  --qsa-soft: #442c20;
   --moe: #b69ae6;
   --moe-soft: #34294a;
-  --vision: #83b8e8;
   --vision-soft: #20384d;
   --residual: #e694ac;
   --residual-soft: #482630;
@@ -53,8 +41,6 @@ html {
 }
 body {
   margin: 0;
-  background: radial-gradient(circle at 12% 0%, color-mix(in srgb, var(--gdn-soft) 62%, transparent), transparent 31rem),
-    radial-gradient(circle at 90% 14%, color-mix(in srgb, var(--qsa-soft) 58%, transparent), transparent 29rem), var(--paper);
   color: var(--ink);
   font-family:
     Inter,
@@ -92,43 +78,6 @@ code,
   font-size: 0.9em;
   overflow-wrap: anywhere;
 }
-.page {
-  width: min(1120px, calc(100% - 36px));
-  margin: 0 auto;
-  padding: 34px 0 80px;
-}
-.topline {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 24px;
-  align-items: center;
-  color: var(--muted);
-  font-size: 13px;
-}
-.topline a {
-  text-decoration: none;
-}
-.topline .current {
-  color: var(--ink);
-  font-weight: 700;
-}
-.actions {
-  margin-left: auto;
-  display: flex;
-  gap: 8px;
-}
-.small-button {
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--card);
-  padding: 6px 12px;
-}
-.small-button:hover {
-  border-color: var(--line-strong);
-}
-.hero {
-  padding: 50px 0 22px;
-}
 .eyebrow {
   color: var(--gdn);
   font-size: 12px;
@@ -136,57 +85,9 @@ code,
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
-h1 {
-  margin: 12px 0 22px;
-  max-width: 1000px;
-  font:
-    500 clamp(40px, 6.5vw, 76px) / 1.02 Georgia,
-    "Times New Roman",
-    serif;
-  letter-spacing: -0.045em;
-}
-.dek {
-  max-width: 870px;
-  font-size: 19px;
-  line-height: 1.65;
-  margin: 0;
-}
-.disclosure,
 .note {
   color: var(--muted);
   font-size: 13px;
-}
-.disclosure {
-  max-width: 930px;
-  margin-top: 18px;
-}
-.study-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 22px;
-  margin: 26px 0;
-  font-size: 13px;
-}
-.stats {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 12px;
-  margin: 32px 0 0;
-}
-.stat {
-  border-top: 2px solid var(--line-strong);
-  padding-top: 14px;
-}
-.stat strong {
-  display: block;
-  font-size: 27px;
-  font-weight: 650;
-  letter-spacing: -0.025em;
-}
-.stat span {
-  display: block;
-  color: var(--muted);
-  font-size: 12px;
 }
 section {
   margin-top: 66px;
@@ -369,12 +270,14 @@ h3 {
   font-size: 12px;
   font-weight: 650;
   min-width: 110px;
+  max-width: 100%;
 }
 .controls label.grow {
   flex: 1;
   min-width: 170px;
 }
 select {
+  min-width: 0;
   background: var(--card);
   border: 1px solid var(--line-strong);
   border-radius: 7px;
@@ -846,15 +749,6 @@ th {
 }
 .sources p {
   color: var(--muted);
-  font-size: 13px;
-}
-.series-footer {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 25px;
-  margin-top: 35px;
-  padding-top: 20px;
-  border-top: 1px solid var(--line);
   font-size: 13px;
 }
 [hidden] {
@@ -1595,25 +1489,8 @@ input[type="checkbox"] {
   .kernel-layout {
     grid-template-columns: minmax(0, 1fr) 270px;
   }
-  .stats {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 20px;
-  }
 }
 @media (max-width: 720px) {
-  .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .page {
-    width: calc(100% - 28px);
-    padding-top: 22px;
-  }
-  .hero {
-    padding-top: 36px;
-  }
-  .dek {
-    font-size: 16px;
-  }
   .anatomy,
   .component-panel,
   .selector,
@@ -1662,12 +1539,6 @@ input[type="checkbox"] {
     display: block;
     margin-bottom: 5px;
   }
-  .topline {
-    gap: 10px 16px;
-  }
-  .actions {
-    margin-left: 0;
-  }
   section {
     margin-top: 48px;
   }
@@ -1694,11 +1565,6 @@ input[type="checkbox"] {
     background: #fff;
     color: #111;
   }
-  .page {
-    width: 100%;
-    padding: 0;
-  }
-  .actions,
   .controls,
   .tabs,
   .segmented {
@@ -1726,9 +1592,6 @@ input[type="checkbox"] {
   }
   section {
     margin-top: 30px;
-  }
-  h1 {
-    font-size: 44px;
   }
   a {
     color: inherit;
