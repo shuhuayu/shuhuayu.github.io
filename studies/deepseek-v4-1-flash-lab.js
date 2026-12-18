@@ -1,0 +1,437 @@
+(() => {
+  const training = window.DeepSeekV41Training;
+  const shapes = window.DeepSeekV41Shapes;
+  const $ = (id) => document.getElementById("flash-" + id);
+  const form = $("config");
+  const fields = form.elements;
+  const number = (x, digits = 0) => x.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const gib = (x) => number(x / 2 ** 30, 1) + " GiB";
+  const size = (x) => (x >= 2 ** 30 ? number(x / 2 ** 30, 2) + " GiB" : number(x / 2 ** 20, 2) + " MiB");
+  const sec = (x) => (x < 0.01 ? number(x * 1000, 2) + " ms" : number(x, 2) + " s");
+  const layout = (x) => (x.pp === 1 ? "FSDP" + x.dp : "PP" + x.pp + " · " + (x.vp === 1 ? "1F1B" : "V2"));
+  const key = (x) => x.pp + "-" + x.vp;
+  const policies = { replay: "Replay blocks", retain: "Keep EP data", offload: "Offload inputs" };
+  const colors = ["encoder", "decoder", "moe", "vision", "gold", "residual", "muted", "line-strong"];
+  const memory = [
+    "Expert state",
+    "Dense state",
+    "Engram state",
+    "Views + extra gradients",
+    "Saved activations",
+    "Engram metadata",
+    "Active buffers",
+    "Reserve",
+  ];
+  const time = [
+    "Matrix multiplies",
+    "Attention + search",
+    "Expert exchanges",
+    "Engram vectors",
+    "FSDP overhead",
+    "Exposed host copies",
+    "Engram ID requests",
+    "Pipeline idle",
+    "Exposed hops",
+    "Stage gather + reduce",
+    "AdamW traffic",
+  ];
+  const presets = {
+    small: { world: 32, context: 4096, docs: 1, batch: 2 ** 22 },
+    packed: { world: 64, context: 4096, docs: 4, batch: 2 ** 22 },
+    scale: { world: 512, context: 8192, docs: 1, batch: 2 ** 25 },
+    long: { world: 512, context: 65536, docs: 1, batch: 2 ** 25 },
+  };
+  const mirrors = { gpus: "world", overlap: "overlap" };
+  let study, selected;
+
+  function bars(values, labels, format) {
+    const max = Math.max(...values);
+    return values
+      .map(
+        (v, i) => `<div class="flash-bar">
+      <span>${labels[i]}</span><span class="flash-track"><i style="width:${(100 * v) / max}%;background:var(--${
+        colors[i % colors.length]
+      })"></i></span>
+      <b>${format(v)}</b></div>`
+      )
+      .join("");
+  }
+  function metrics(entries) {
+    return entries.map(([value, label]) => `<div><strong>${value}</strong><span>${label}</span></div>`).join("");
+  }
+  function options(select, entries, value) {
+    select.replaceChildren(...entries.map(([id, text]) => new Option(text, id)));
+    select.value = value;
+  }
+  function status(x) {
+    const c = study.config;
+    if (x.peak.bytes > c.capacity * 2 ** 30) return gib(x.peak.bytes - c.capacity * 2 ** 30) + " over";
+    if (x.hostPeak > c.host * 2 ** 30) return "Host over";
+    return sec(x.seconds);
+  }
+
+  function renderRanking() {
+    const { config: c, candidates } = study;
+    const top = candidates[0];
+    const eligible = candidates.filter((x) => x.fits);
+    $("sizing").textContent = `${number(c.batch)} tokens per update · ${number(top.tokens)} tokens per local microbatch · ${gib(
+      (16 * shapes.totalParams) / c.world
+    )} average FP32 state · ${c.capacity} GiB usable per GPU. Text only, TP1, CP1. Each GPU keeps a ${c.reserve} GiB reserve.`;
+    const margin = eligible.length > 1 ? (eligible[1].seconds / top.seconds - 1) * 100 : 0;
+    $("verdict").innerHTML = top.fits
+      ? `<strong>${eligible.length} of ${candidates.length} layouts within budget.</strong> ${layout(top)} has the shortest modeled update at ${sec(
+          top.seconds
+        )}. ${
+          eligible.length > 1
+            ? `${layout(eligible[1])} takes ${number(margin, 1)}% longer. Compare them on hardware before choosing.`
+            : "Test its memory headroom with a real batch."
+        }`
+      : `<strong>No layout clears both budgets.</strong> ${gib(top.peak.bytes)} is the smallest device estimate. ${
+          (shapes.totalParams * 16) / c.world > c.capacity * 2 ** 30
+            ? "Even the evenly divided FP32 state exceeds capacity. Try more GPUs."
+            : "Try a smaller local microbatch, another policy or more GPUs."
+        }`;
+    const max = Math.max(c.capacity * 2 ** 30, ...candidates.map((x) => x.peak.bytes));
+    $("ranking").innerHTML = candidates
+      .map(
+        (x) => `<tr class="${x.fits ? "" : "over"}">
+      <td><button type="button" data-layout="${key(x)}">${layout(x)}</button></td>
+      <td>${x.dp} / ${x.ep}</td><td>${x.mbs}</td><td>${policies[x.policy]}</td>
+      <td><div class="flash-budget"><span class="flash-track"><i style="width:${(100 * x.peak.bytes) / max}%"></i>
+      <em style="left:${(100 * c.capacity * 2 ** 30) / max}%"></em></span>${gib(x.peak.bytes)}</div></td>
+      <td>${status(x)}</td><td>${x.fits ? number(x.throughput) : "&mdash;"}</td></tr>`
+      )
+      .join("");
+    options(
+      $("layout"),
+      candidates.map((x) => [key(x), layout(x)]),
+      key(top)
+    );
+  }
+
+  function renderRank() {
+    const rank = selected.ranks[Number($("rank").value)];
+    for (const b of $("ranks").querySelectorAll("button")) b.setAttribute("aria-pressed", Number(b.dataset.rank) === rank.rank);
+    const mem = Object.values(rank.memory);
+    $("memory-bars").innerHTML = bars(mem, memory, gib);
+    const ranges = rank.owned.map((ch, j) => `L${ch.first}–${ch.last} × ${rank.live[j]}`);
+    $("rank-note").textContent = `Rank ${rank.rank} holds ${ranges.join(" and ")} unfinished forwards at its saved-memory peak. Its budget is ${gib(
+      rank.bytes
+    )} on device and ${gib(rank.host)} on the host. Each bar uses the largest category as its scale.`;
+  }
+
+  function renderMemory(x, c) {
+    const max = Math.max(x.peak.bytes, c.capacity * 2 ** 30);
+    $("rank-title").textContent = `${layout(x)} · peak on rank ${x.peak.rank}`;
+    options(
+      $("rank"),
+      x.ranks.map((r) => [r.rank, r.rank]),
+      x.peak.rank
+    );
+    $("ranks").innerHTML = x.ranks
+      .map((r) => {
+        const ranges = r.owned.map((ch) => `L${ch.first}–${ch.last}`).join(" + ");
+        const segments = Object.values(r.memory)
+          .map((v, i) => `<i style="background:var(--${colors[i]});width:${(100 * v) / max}%" title="${memory[i]} · ${gib(v)}"></i>`)
+          .join("");
+        return `<button type="button" data-rank="${r.rank}"><b>Rank ${r.rank}</b><span>${ranges}</span>
+        <span class="flash-track">${segments}<em style="left:${(100 * c.capacity * 2 ** 30) / max}%"></em></span>
+        <strong>${gib(r.bytes)}</strong></button>`;
+      })
+      .join("");
+    $("policies").innerHTML =
+      x.options
+        .map(
+          (o) => `<div class="flash-policy"><strong>${policies[o.policy]}</strong><b>${status(o)}</b>
+      <small>${gib(o.peak.bytes)} GPU · ${gib(o.hostPeak)} host · ${o.exchanges} EP exchanges</small></div>`
+        )
+        .join("") + (x.options.length === 1 ? '<a href="#recipes">Choose “Compare all” to see the alternatives.</a>' : "");
+    const t = x.tables[0];
+    const useful = x.tokens * window.DeepSeekV41.engram().moduleInput * 2;
+    $("lookup").innerHTML =
+      `<h3>L2 · ${x.dp} row owners · one microbatch</h3>` +
+      '<div class="flash-metrics">' +
+      metrics([
+        [number(t.slots), "Reserved rows per owner"],
+        [size(useful), "Useful BF16 features"],
+        [size(t.response), "Remote response"],
+        [number(t.buffer / useful, 2) + "×", "Allocated slots / useful rows"],
+      ]) +
+      `</div><p class="note">An owner keeps ${number(t.rows)} rows. One requester sends ${size(t.request)} of IDs and flags to its peers.
+        The remote response counts ${x.dp - 1} peers. Including local slots, a BF16 buffer takes ${size(t.buffer)}.
+        Backward needs at least ${size(4 * t.buffer)} for the two BF16 gradient buffers and the FP32 cast.
+        L15 reserves ${number(x.tables[1].slots)} rows per owner.</p>`;
+    renderRank();
+  }
+
+  function renderCost(x, c) {
+    $("time-title").textContent = `${layout(x)} · ${c.world} GB300s`;
+    $("shape").textContent = `${number(c.batch)} tokens per update · ${x.dp} DP × ${x.pp} PP · EP${x.ep} × expert FSDP${x.expertFsdp} · ${
+      x.mbs
+    } microbatches of ${c.docs} × ${number(c.context)} tokens · ${policies[x.policy]}.`;
+    const rate = x.throughput;
+    $("metrics").innerHTML = metrics([
+      [status(x), x.fits ? "Modeled update" : "Outside budget"],
+      [x.fits ? number(rate) : "—", "Tokens/s/GPU"],
+      [x.fits ? number((rate * study.work.conventional) / 1e12, 1) : "—", "Model TFLOP/s/GPU"],
+      [gib(x.peak.bytes), "Largest GPU budget"],
+    ]);
+    $("time-bars").innerHTML = bars(Object.values(x.times), time, sec);
+    const s = x.slow;
+    const wait = x.times.bubbles + x.times.hops;
+    const order = Object.values(s.times);
+    const biggest = order.indexOf(Math.max(...order));
+    const fsdpNote =
+      x.pp === 1
+        ? `The FSDP collectives alone would take ${sec(s.fsdpSolo)}. Overlap leaves ${sec(s.times.fsdp)} on the critical path.`
+        : `Retaining stage weights moves the gather and gradient reduction to the update boundary (${sec(
+            x.times.sync
+          )}). Waiting for other stages adds ${sec(wait)}, including ${sec(x.times.hops)} for exposed transfers.`;
+    $("pace").innerHTML = `${x.fits ? "" : '<p class="flash-alert">This layout exceeds the budget. The bars show hypothetical costs only.</p>'}
+      <p>Rank ${s.rank} has the most scheduled work. Its largest component is <strong>${time[biggest].toLowerCase()}</strong> at ${sec(
+        order[biggest]
+      )}.</p>
+      <p>${fsdpNote}</p><p>Each GPU handles ${number(x.tokens * 6)} balanced assignments per layer. With ${384 / x.ep} experts, that gives ${number(
+        x.expertRows,
+        1
+      )} rows per expert and ${size(x.epBytes)} sent per exchange.</p>`;
+    $("flops").innerHTML = metrics([
+      [number(study.work.linear / 1e9, 2), "Matrix training GFLOP/token"],
+      [number(study.work.replay / 1e9, 2), "Extra matrix replay"],
+      [number(study.work.conventional / 1e9, 2), "TorchTitan model GFLOP/token"],
+      [number(study.work.issued / 1e9, 2), "Estimated contractions incl. replay"],
+    ]);
+  }
+
+  function renderScan() {
+    const data = [4096, 8192, 16384, 65536, 262144, 1048576].map((n) => training.work(n));
+    const max = Math.max(...data.map((d) => Math.max(d.main, d.search)));
+    $("scan").innerHTML =
+      '<div class="flash-scale"><b>Context</b><b>Main attention</b><b>Search only</b></div>' +
+      data
+        .map(
+          (w, i) =>
+            `<div class="flash-scale"><b>${["4K", "8K", "16K", "64K", "256K", "1M"][i]}</b>${[w.main, w.search]
+              .map(
+                (v, j) =>
+                  `<span><i style="width:${(100 * v) / max}%;background:var(--${j ? "decoder" : "encoder"}-soft)"></i><b>${number(
+                    v / 1e9,
+                    3
+                  )}</b></span>`
+              )
+              .join("")}</div>`
+        )
+        .join("");
+  }
+
+  function renderPacket() {
+    const n = Number($("cut").value);
+    $("cut-value").value = n;
+    const x = selected;
+    const p = training.packet(shapes.layers[n - 1], x.tokens, study.config.context);
+    const components = [p.stream, p.pool, p.selected, p.selected, p.candidates];
+    const draw = (backward) => `<div class="flash-wire"><b>${backward ? "Backward" : "Forward"}</b>
+      <span class="flash-track">${components
+        .slice(0, backward ? 3 : 5)
+        .map((v, i) => `<i style="width:${(100 * v) / p.forward}%;background:var(--${colors[i]})"></i>`)
+        .join("")}</span>
+      <strong>${size(backward ? p.backward : p.forward)}</strong></div>`;
+    $("packet").innerHTML =
+      draw(false) +
+      draw(true) +
+      '<div class="flash-legend">' +
+      components
+        .map(
+          (v, i) =>
+            `<span><i style="background:var(--${colors[i]})"></i>${
+              ["Streams + mix", "KV + index keys", "Scores", "Selected IDs", "Candidate IDs"][i]
+            } · ${size(v)}</span>`
+        )
+        .join("") +
+      "</div>";
+    const cuts = x.ranks
+      .flatMap((r) => r.owned)
+      .filter((ch) => ch.cut)
+      .sort((a, b) => a.last - b.last);
+    $("hops").innerHTML = cuts.length
+      ? "Inspect a cut in this schedule " +
+        cuts
+          .map(
+            (ch) =>
+              `<button type="button" data-cut="${ch.last}" aria-pressed="${ch.last === n}">L${ch.last} · ${ch.local ? "NVLink" : "NIC"}</button>`
+          )
+          .join(" ") +
+        " Moving the slider inspects a packet without changing the schedule."
+      : "The selected layout has no pipeline transfers. The slider previews a hypothetical split.";
+  }
+
+  const projections = shapes.layers[2].gemms.filter((g) => !g.fp32);
+  function renderPlot() {
+    const c = study.config;
+    const points = projections.map((g) => training.gemm(g, selected.tokens, selected.ep, c));
+    const index = Number($("gemm").value);
+    const chosen = points[index];
+    const ridge = c.bf16 / c.hbm;
+    const x = (intensity) => 56 + (Math.log2(intensity) - 4) * 48;
+    const y = (intensity) => 218 - 184 * Math.min(1, intensity / ridge);
+    const ridgeX = Math.max(56, Math.min(488, x(ridge)));
+    const pointsSvg = points.map(
+      (p, i) =>
+        `<circle cx="${x(p.intensity)}" cy="${y(p.intensity)}" r="${i === index ? 7 : 4.5}" fill="var(--${
+          i === index ? "decoder" : "encoder"
+        })" stroke="var(--card)" stroke-width="1.5"><title>${p.name} · ${number(p.intensity, 1)} FLOP/B</title></circle>`
+    );
+    pointsSvg.push(pointsSvg.splice(index, 1)[0]);
+    $("plot").innerHTML = `<svg role="img" aria-label="BF16 roofline, ridge at ${number(ridge, 1)} FLOP per byte. ${chosen.name} is ${
+      chosen.bandwidth ? "bandwidth" : "compute"
+    } limited." viewBox="0 0 516 274">
+      <text x="56" y="16">TFLOP/s</text>
+      ${[0, 0.25, 0.5, 0.75, 1]
+        .map(
+          (f) =>
+            `<path stroke="var(--line)" d="M56 ${218 - f * 184}H488"/><text text-anchor="end" x="48" y="${222 - f * 184}">${number(
+              c.bf16 * f
+            )}</text>`
+        )
+        .join("")}
+      ${[16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192].map((v) => `<text text-anchor="middle" x="${x(v)}" y="238">${v}</text>`).join("")}
+      <text x="272" y="264" text-anchor="middle">Arithmetic intensity · FLOP/byte (log₂)</text>
+      <path d="M${ridgeX} 34V218" stroke="var(--line-strong)" stroke-dasharray="4 4"/>
+      <path d="${Array.from({ length: 217 }, (_, i) => `${i ? "L" : "M"}${56 + 2 * i} ${y(2 ** (4 + i / 24))}`).join(
+        " "
+      )}" fill="none" stroke="var(--encoder)" stroke-width="2.5"/>
+      ${pointsSvg.join("")}</svg>`;
+    $("gemm-detail").innerHTML = `<span class="label">${chosen.name}</span>
+      <strong>${chosen.bandwidth ? "HBM" : "Compute"} limited</strong>
+      <p>${chosen.groups} × [${number(chosen.m)}, ${chosen.k}] × [${chosen.k}, ${chosen.n}]</p>
+      <p>${number(chosen.intensity, 1)} FLOP/byte at a ridge of ${number(ridge, 1)}. The forward products together need at least ${number(
+        chosen.forward * 1e6,
+        1
+      )} µs under these assumptions.</p>
+      <small>One point per BF16 projection in L3. Equal shapes can overlap.</small>`;
+  }
+
+  function inspect(x) {
+    selected = x;
+    $("layout").value = key(x);
+    for (const b of $("ranking").querySelectorAll("button")) {
+      const active = b.dataset.layout === key(x);
+      b.setAttribute("aria-pressed", active);
+      b.closest("tr").classList.toggle("inspected", active);
+    }
+    renderMemory(x, study.config);
+    renderCost(x, study.config);
+    renderPlot();
+    renderPacket();
+  }
+
+  function update(keep = false) {
+    if (!form.checkValidity()) {
+      $("adjust").textContent = "Enter valid hardware values. Charts still show the last valid recipe.";
+      return;
+    }
+    const notices = [];
+    for (const [name, allowed] of [
+      ["docs", (v) => v * Number(fields.context.value) <= 65536],
+      ["batch", (v) => v >= Number(fields.context.value) * Number(fields.docs.value) * Number(fields.world.value)],
+    ]) {
+      const select = fields[name];
+      for (const option of select.options) option.disabled = !allowed(Number(option.value));
+      if (select.selectedOptions[0].disabled) {
+        select.value = Array.from(select.options).find((o) => !o.disabled).value;
+        notices.push(
+          name === "docs"
+            ? "Reduced packing to one document to stay within 65,536 local tokens."
+            : `Raised the update to ${number(Number(select.value))} tokens so every layout has a full microbatch per DP rank.`
+        );
+      }
+    }
+    $("adjust").textContent = notices.join(" ");
+    const c = Object.fromEntries(Array.from(new FormData(form), ([k, v]) => [k, typeof training.defaults[k] === "number" ? Number(v) : v]));
+    for (const [id, name] of Object.entries(mirrors)) $(id).value = fields[name].value;
+    study = training.compare(c);
+    renderRanking();
+    const top = study.candidates[0];
+    const chosen = keep && selected ? study.candidates.find((x) => key(x) === key(selected)) : top;
+    inspect(chosen);
+    const scenario = c.overlap === "ideal" ? "stress" : "ideal";
+    const other = training.compare({ ...c, overlap: scenario }).candidates[0];
+    const mode = { ideal: "ideal overlap", stress: "contention", serial: "serialized collectives" };
+    $("sensitivity").textContent = top.fits
+      ? `With ${mode[c.overlap]}, ${layout(top)} leads at ${sec(top.seconds)}. With ${mode[scenario]}, ${layout(other)} leads at ${sec(
+          other.seconds
+        )}. ${
+          key(other) !== key(top)
+            ? "Changing overlap alone reverses the order. Measure the collectives alongside the real kernels."
+            : "The first choice stays the same in this comparison."
+        }`
+      : "Overlap changes time only. It cannot bring an over-budget layout into the ranking.";
+  }
+
+  for (const [id, name] of Object.entries(mirrors)) {
+    $(id).innerHTML = fields[name].innerHTML;
+    $(id).addEventListener("change", () => {
+      fields[name].value = $(id).value;
+      update(id === "overlap");
+    });
+  }
+  form.addEventListener("change", (e) => update(e.target.name === "overlap"));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    update();
+  });
+  $("reset").addEventListener("click", () => {
+    form.reset();
+    update();
+  });
+  for (const b of document.querySelectorAll("[data-flash-case]")) {
+    b.addEventListener("click", () => {
+      for (const [name, value] of Object.entries(presets[b.dataset.flashCase])) fields[name].value = value;
+      update();
+    });
+  }
+  $("layout").addEventListener("change", () => inspect(study.candidates.find((x) => key(x) === $("layout").value)));
+  $("best").addEventListener("click", () => inspect(study.candidates[0]));
+  $("ranking").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-layout]");
+    if (b) inspect(study.candidates.find((x) => key(x) === b.dataset.layout));
+  });
+  $("ranks").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rank]");
+    if (b) {
+      $("rank").value = b.dataset.rank;
+      renderRank();
+    }
+  });
+  $("rank").addEventListener("change", renderRank);
+  $("cut").addEventListener("input", renderPacket);
+  $("hops").addEventListener("click", (e) => {
+    if (e.target.dataset.cut) {
+      $("cut").value = e.target.dataset.cut;
+      renderPacket();
+      $("cut").focus({ preventScroll: true });
+    }
+  });
+  options(
+    $("gemm"),
+    projections.map((g, i) => [i, g.name]),
+    projections.findIndex((g) => g.routed)
+  );
+  $("gemm").addEventListener("change", renderPlot);
+  $("export").addEventListener("click", () => {
+    const exportData = {
+      scope: "Analytic text training scenarios. Excludes ViT and DSpark. Timings in seconds, storage in bytes, work in FLOP/token.",
+      source: "https://shuhuayu.github.io/studies/deepseek-v4-1-flash.html#roofline",
+      torchTitan: "a74a9d54262669c7b48aa05260a4d1b423721b9b",
+      inspected: key(selected),
+      ...study,
+    };
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" }));
+    link.download = "deepseek-v41-flash-" + study.config.world + "-gb300.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  });
+  renderScan();
+  update();
+})();
