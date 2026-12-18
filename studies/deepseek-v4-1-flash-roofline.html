@@ -29,7 +29,7 @@
     <div class="page">
       <nav class="series" aria-label="DeepSeek V4.1 Flash series">
         <a href="../blogs/">Blogs</a>
-        <a href="./deepseek-v4-1-flash.html">01 / Architecture</a>
+        <a href="./deepseek-v4-1-flash.html">01 / Model</a>
         <a href="./deepseek-v4-1-flash-memory.html">02 / Memory</a>
         <a href="./deepseek-v4-1-flash-roofline.html" aria-current="page">03 / Roofline</a>
         <div class="series-actions">
@@ -52,7 +52,8 @@
         </div>
         <p class="disclosure">
           Both estimates use the <a href="./deepseek-v4-1-flash.html#training-shapes">same local shapes</a> and
-          <a href="./deepseek-v4-1-flash-memory.html#recipes">memory limits</a>. Calibration uses timings you provide. A
+          <a href="./deepseek-v4-1-flash-memory.html#recipes">memory limits</a> with
+          <a href="./deepseek-v4-1-flash-memory.html#optimizer-state">FP32 AdamW state</a>. Calibration uses timings you provide. A
           <a href="#reference">published training run</a> gives a separate check on the scale of the prediction.
         </p>
         <nav class="study-links" aria-label="Jump to a section">
@@ -375,8 +376,13 @@
             </p>
             <p>
               Offload copies can run alongside the same chunk's computation and FSDP traffic up to the host link's one-way limit. Only the part
-              extending beyond that combined interval adds time. The optimizer adds an HBM floor of 28 bytes per local AdamW parameter, reading four
-              FP32 values and writing three. Collective startup, FSDP packing, communication skew, optimizer arithmetic and gradient clipping are
+              extending beyond that combined interval adds time.
+            </p>
+            <p>
+              AdamW reads each local FP32 weight, gradient and both moments, then writes the weight and both moments. Those seven transfers give an
+              HBM floor of 28 bytes per parameter. With even sharding across 64 GPUs and 8 TB/s per GPU, that takes 40.9 ms per update. The
+              <a href="./deepseek-v4-1-flash.html#optimizers">pretraining optimizers in Model</a> would need separate costs for orthogonalization and
+              balancing. Collective startup, FSDP packing, communication skew, optimizer arithmetic, MoE bias updates and gradient clipping are
               unpriced. The estimate covers text training only. Vision and DSpark have different workloads.
             </p>
           </details>
@@ -386,8 +392,8 @@
           <h2>How far is the ceiling from an eager step?</h2>
           <p>
             <a href="https://github.com/pytorch/torchtitan/pull/5788">TorchTitan PR #5788</a> reports 100 steps on 64 GB300s, starting from the
-            released checkpoint. The run used FSDP64, EP64, full activation recomputation, AdamW and 4K tokens per rank from C4. Here are four samples
-            after startup.
+            released checkpoint. The run used FSDP64, EP64, full activation recomputation, AdamW at 10<sup>&minus;5</sup> and 4K tokens per rank from
+            C4. Here are four samples after startup.
           </p>
           <div class="flash-metrics">
             <div><strong>203</strong><span>tokens/s/GPU · step 10 · 193 GiB</span></div>
@@ -535,7 +541,7 @@ console.log(JSON.stringify(profile, null, 2))</code></pre>
           </ol>
           <nav class="series-footer" aria-label="Adjacent DeepSeek V4.1 Flash studies">
             <a href="./deepseek-v4-1-flash-memory.html">&larr; Previous &middot; Study 02 &mdash; Memory</a
-            ><a href="./deepseek-v4-1-flash.html">Back to Study 01 &mdash; Architecture</a>
+            ><a href="./deepseek-v4-1-flash.html">Back to Study 01 &mdash; Model</a>
           </nav>
         </section>
       </main>

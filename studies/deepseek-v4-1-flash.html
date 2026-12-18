@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="Trace one token through DeepSeek V4.1 Flash. Explore CSA2, shared KV, Engram, mHC and the causal encoder and decoder in an interactive architecture study."
+      content="Trace one token through the DeepSeek V4.1 Flash model. Explore CSA2, shared KV, Engram, mHC, the causal encoder and decoder, and the optimizers used in pretraining."
     />
     <meta name="robots" content="noindex, follow" />
-    <title>DeepSeek V4.1 Flash, one token at a time</title>
+    <title>DeepSeek V4.1 Flash · Model</title>
     <link rel="canonical" href="https://shuhuayu.github.io/studies/deepseek-v4-1-flash.html" />
     <link rel="stylesheet" href="./deepseek-v4-1-flash.css?v=levels-1" />
     <link rel="stylesheet" href="./kimi-k3-series.css" />
@@ -25,7 +25,7 @@
     <div class="page">
       <nav class="series" aria-label="DeepSeek V4.1 Flash series">
         <a href="../blogs/">Blogs</a>
-        <a href="./deepseek-v4-1-flash.html" aria-current="page">01 / Architecture</a>
+        <a href="./deepseek-v4-1-flash.html" aria-current="page">01 / Model</a>
         <a href="./deepseek-v4-1-flash-memory.html">02 / Memory</a>
         <a href="./deepseek-v4-1-flash-roofline.html">03 / Roofline</a>
         <div class="series-actions">
@@ -35,8 +35,8 @@
       </nav>
 
       <header class="hero">
-        <div class="eyebrow">Compute &middot; memory &middot; reuse</div>
-        <h1>DeepSeek V4.1 Flash, one token at a time</h1>
+        <div class="eyebrow">DeepSeek V4.1 Flash studies / 01</div>
+        <h1>The model, one token at a time</h1>
         <p class="dek">
           Follow the hidden state through a sequential transformer, then follow the memory it reads. Layer-local KV, shared global KV, and learned
           phrase memory each have a different owner, lifetime, and cost.
@@ -1385,9 +1385,13 @@ output = w2(hidden.to(input_dtype))</code></pre>
           <p class="section-lede">
             The technical report specifies Muon for backbone matrix weights, head-wise Muon for Q/K, and AdamW for normalization and other non-matrix
             parameters. The huge Engram, token-embedding, and prediction-head matrices use a Nesterov momentum update followed by Sinkhorn balancing.
-            This saves an optimizer-state buffer while respecting the table's row and feature structure. The
-            <a href="./deepseek-v4-1-flash-memory.html">Memory study</a>
-            uses AdamW throughout and budgets both moments.
+            Each of these tables needs just one persistent momentum buffer.
+          </p>
+          <p class="note">
+            These are DeepSeek's multimodal pretraining settings. The <a href="#training-shapes">per-GPU example</a>,
+            <a href="./deepseek-v4-1-flash-memory.html#optimizer-state">Memory</a> and
+            <a href="./deepseek-v4-1-flash-roofline.html#reference">Roofline</a> follow a separate TorchTitan text run that used AdamW throughout. The
+            calculators assume FP32 moments.
           </p>
           <div class="table-wrap">
             <table>
@@ -1403,9 +1407,9 @@ output = w2(hidden.to(input_dtype))</code></pre>
               </thead>
               <tbody>
                 <tr>
-                  <td>Backbone linear weights, Engram key/value projection, vision-language projector</td>
+                  <td>Backbone linear weights except Q/K, Engram projections, vision-language projector</td>
                   <td>Muon</td>
-                  <td>Nesterov momentum, matrix orthogonalization, decoupled weight decay.</td>
+                  <td>Nesterov momentum of 0.95, orthogonalization, update RMS of 0.18 and decoupled weight decay of 0.1.</td>
                 </tr>
                 <tr>
                   <td>Query and key weights</td>
@@ -1415,12 +1419,12 @@ output = w2(hidden.to(input_dtype))</code></pre>
                 <tr>
                   <td>Engram tables, token embeddings, prediction head</td>
                   <td>Momentum + Sinkhorn</td>
-                  <td>Balance the signed update across rows and columns; no weight decay.</td>
+                  <td>Balance the signed update across rows and columns with no weight decay. Engram uses a 5&times; learning rate.</td>
                 </tr>
                 <tr>
                   <td>Normalization weights</td>
                   <td>AdamW</td>
-                  <td>First and second moments, with weight decay.</td>
+                  <td>First and second moments with weight decay of 0.1.</td>
                 </tr>
                 <tr>
                   <td>Biases and scaling factors</td>
@@ -1499,8 +1503,8 @@ output = w2(hidden.to(input_dtype))</code></pre>
                 <div class="optimizer-math">&Delta;<sub>t</sub> = &radic;n &middot; U<sup>(K)</sup></div>
                 <div class="optimizer-math">W<sub>t+1</sub> = W<sub>t</sub> &minus; &gamma;&eta;<sub>t</sub>&Delta;<sub>t</sub></div>
                 <p>
-                  &radic;n converts unit row L2 norm into unit row RMS. &eta;<sub>t</sub> is the scheduled learning rate; &gamma; = 0.18 adjusts
-                  update magnitude. This optimizer applies no weight decay.
+                  &radic;n converts unit row L2 norm into unit row RMS. Here &eta;<sub>t</sub> is the learning rate for this parameter group. The
+                  correction &gamma; = 0.18 sets the scale of the balanced update. This optimizer applies no weight decay.
                 </p>
               </div>
               <div>
@@ -1515,8 +1519,7 @@ output = w2(hidden.to(input_dtype))</code></pre>
               </div>
             </div>
             <p class="note">
-              <strong>Two uses of Sinkhorn:</strong> here it balances a signed optimizer update. In mHC, 20 iterations constrain a positive 4&times;4
-              residual-mixing matrix. They act on different tensors.
+              Sinkhorn balances a signed optimizer update here. In mHC, 20 iterations constrain a positive 4&times;4 residual-mixing matrix.
             </p>
           </article>
           <figure class="optimizer-demo card" aria-labelledby="optimizer-demo-title" aria-describedby="optimizer-demo-caption">
@@ -1675,10 +1678,22 @@ output = w2(hidden.to(input_dtype))</code></pre>
             </p>
           </figure>
           <div class="optimizer-schedule card">
-            <h3>The reported training schedule</h3>
+            <h3>How the learning rate reaches each parameter group</h3>
             <p>
-              Warm up for 2,000 optimizer steps, hold learning rate at 2.6&times;10<sup>&minus;4</sup> until 28T tokens, cosine-decay to
-              2.6&times;10<sup>&minus;5</sup> between 28T and 40T, then hold it until 45T. Context extends from 64K to 1M at 34T tokens.
+              DeepSeek trained on 100.6 million tokens per update. The base learning rate rises linearly over 2,000 steps to 2.6&times;10<sup
+                >&minus;4</sup
+              >
+              and stays there until 28T tokens. A cosine schedule brings it to 2.6&times;10<sup>&minus;5</sup> at 40T tokens, then it stays constant
+              through 45T. Context extends from 64K to 1M at 34T tokens.
+            </p>
+            <p>
+              <strong>Engram uses 5&times; the base learning rate.</strong> At the plateau, its table uses 5 &times; 2.6&times;10<sup>&minus;4</sup> =
+              1.3&times;10<sup>&minus;3</sup>. Applying the 0.18 correction in Algorithm 1 gives a coefficient of 2.34&times;10<sup>&minus;4</sup> on
+              the balanced update &Delta;<sub>t</sub>. The token embedding and prediction head use the base schedule with the same correction.
+            </p>
+            <p>
+              Muon rescales the update matrix to an RMS of 0.18. AdamW uses &beta;<sub>1</sub> = 0.9, &beta;<sub>2</sub> = 0.95 and &epsilon; =
+              10<sup>&minus;20</sup>. Within the AdamW groups, only normalization weights receive weight decay.
             </p>
             <p>
               The vision encoder is initially frozen while its final normalization and the vision-language projector train. At the learning-rate decay

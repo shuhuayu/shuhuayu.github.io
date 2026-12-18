@@ -26,7 +26,7 @@
     <div class="page">
       <nav class="series" aria-label="DeepSeek V4.1 Flash series">
         <a href="../blogs/">Blogs</a>
-        <a href="./deepseek-v4-1-flash.html">01 / Architecture</a>
+        <a href="./deepseek-v4-1-flash.html">01 / Model</a>
         <a href="./deepseek-v4-1-flash-memory.html" aria-current="page">02 / Memory</a>
         <a href="./deepseek-v4-1-flash-roofline.html">03 / Roofline</a>
         <div class="series-actions">
@@ -47,7 +47,7 @@
         </div>
         <p class="disclosure">
           Start with the <a href="./deepseek-v4-1-flash.html#parameters">text backbone and Engram</a>. The default uses 64 GB300s, 4,096 tokens per
-          document and one document per microbatch. For the serving KV cache, see <a href="./deepseek-v4-1-flash.html#cache">Architecture</a>.
+          document and one document per microbatch. For the serving KV cache, see <a href="./deepseek-v4-1-flash.html#cache">Model</a>.
         </p>
         <nav class="study-links" aria-label="Jump to a section">
           <a href="#memory">State and placement</a><a href="#recipes">Memory calculator</a><a href="#ranks">Per-rank memory</a
@@ -100,11 +100,24 @@
               </div>
             </figure>
           </div>
+          <h3 id="optimizer-state">Why this calculator uses 16 bytes per parameter</h3>
           <p>
-            The text model has 748,494,654,064 parameters. Rounding the two tables up to multiples of 1,024 rows adds 441,856 parameters. The FP32
-            master, gradient and two AdamW moments together cost 16 bytes per parameter. That works out to <strong>10.89 TiB</strong> in all. The
-            ideal average is 348.5 GiB on 32 GPUs or 174.3 GiB on 64, before gathering weights or retaining activations. The report's optimizer in
-            <a href="./deepseek-v4-1-flash.html#optimizers">Architecture</a> uses different state.
+            The <a href="https://github.com/pytorch/torchtitan/pull/5788">TorchTitan text run</a> used AdamW. The calculator follows TorchTitan's
+            <a href="https://github.com/pytorch/torchtitan/blob/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/config/configs.py#L99-L128"
+              >default precision</a
+            >
+            and
+            <a
+              href="https://github.com/pytorch/torchtitan/blob/a74a9d54262669c7b48aa05260a4d1b423721b9b/torchtitan/components/optim/optimizer.py#L179-L195"
+              >AdamW settings</a
+            >. Each weight, gradient and two moment values occupy four bytes apiece. The run summary leaves moment precision unspecified. DeepSeek's
+            <a href="./deepseek-v4-1-flash.html#optimizers">pretraining optimizers in Model</a> use just one momentum buffer for Muon and Sinkhorn
+            updates, so their state budget differs.
+          </p>
+          <p>
+            The text model has 748,494,654,064 parameters. Rounding the two tables up to multiples of 1,024 rows adds 441,856 parameters. At 16 bytes
+            per parameter, the total is <strong>10.89 TiB</strong>. The ideal average is 348.5 GiB on 32 GPUs or 174.3 GiB on 64, before gathering
+            weights or retaining activations.
           </p>
           <p>
             Use pipeline parallelism (PP) to split layers into stages. Each stage has its own data parallel (DP) group. Fully sharded data parallelism
@@ -344,7 +357,7 @@
             </li>
           </ol>
           <nav class="series-footer" aria-label="Adjacent DeepSeek V4.1 Flash studies">
-            <a href="./deepseek-v4-1-flash.html">&larr; Previous &middot; Study 01 &mdash; Architecture</a
+            <a href="./deepseek-v4-1-flash.html">&larr; Previous &middot; Study 01 &mdash; Model</a
             ><a href="./deepseek-v4-1-flash-roofline.html">Next &middot; Study 03 &mdash; Roofline &rarr;</a>
           </nav>
         </section>
